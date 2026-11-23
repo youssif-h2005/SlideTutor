@@ -23,11 +23,13 @@ from pathlib import Path
 
 import numpy as np
 import streamlit as st
-import chromadb
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from langchain_openai import ChatOpenAI
+from core.web_search import web_search, build_web_prompt
+from core import library, store
+from core import cards as store_cards
 
 
 # =====================================================================
@@ -41,8 +43,8 @@ ASSETS_DIR = BASE_DIR / "assets"
 
 COLLECTION_NAME = "lectures"
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
-LLM_NAME = "gpt-4o-mini"
-
+LLM_NAME = "openai/gpt-oss-120b"
+LLM_BASE_URL = "https://api.groq.com/openai/v1"
 ALPHA = 0.5
 TOP_K = 3
 N_QUIZ_QUESTIONS = 3
@@ -57,14 +59,14 @@ FLASHCARD_MAX_COUNT = 30
 FLASHCARD_DEFAULT_COUNT = 10
 
 EXAMPLE_QUESTIONS = [
-    "What is QLoRA?",
-    "How does K-means choose the centroids?",
-    "Why do we scale features before KNN?",
+    "What is this lecture about?",
+    "Summarize the main ideas.",
+    "Explain the key terms step by step.",
 ]
 
 
 st.set_page_config(
-    page_title="HCIA-AI Study Assistant",
+    page_title="Study Assistant",
     page_icon="📘",
     layout="wide",
 )
@@ -76,7 +78,7 @@ load_dotenv(BASE_DIR / ".env", override=True)
 # 1) Load everything ONCE
 # =====================================================================
 
-@st.cache_resource(show_spinner="Loading the lectures index...")
+@st.cache_resource(show_spinner="Loading the embedding model...")
 def load_resources():
     try:
         # Use local model cache first
@@ -88,91 +90,28 @@ def load_resources():
         # Download only if model is not already cached
         dense_model = SentenceTransformer(MODEL_NAME)
 
-    client = chromadb.PersistentClient(path=str(DB_PATH))
-
-    collection = client.get_collection(
-        name=COLLECTION_NAME,
-        embedding_function=None
-    )
-
-    stored = collection.get(
-        include=["documents", "metadatas"]
-    )
-
-    # ---------------------------------------------------------------
-    # TF-IDF for sparse retrieval
-    # ---------------------------------------------------------------
-
-    tfidf = TfidfVectorizer(
-        lowercase=True,
-        stop_words="english"
-    )
-
-    sparse_vectors = tfidf.fit_transform(
-        stored["documents"]
-    )
-
-    # ---------------------------------------------------------------
-    # Question bank
-    # ---------------------------------------------------------------
-
-    with open(BANK_JSON, encoding="utf-8") as f:
-        bank = json.load(f)
-
-    bank_texts = []
-
-    for q in bank:
-        bank_texts.append(q["question"])
-
-    bank_vectors = dense_model.encode(
-        bank_texts,
-        normalize_embeddings=True
-    )
-
-    return {
-        "dense_model": dense_model,
-        "collection": collection,
-        "stored_ids": stored["ids"],
-        "stored_docs": stored["documents"],
-        "stored_metas": stored["metadatas"],
-        "tfidf": tfidf,
-        "sparse_vectors": sparse_vectors,
-        "bank": bank,
-        "bank_vectors": bank_vectors,
-    }
+    return {"dense_model": dense_model}
 
 
 @st.cache_resource
 def load_llms():
 
-    explain_llm = ChatOpenAI(
-        model=LLM_NAME,
-        temperature=0
-    )
+    def make_llm(temperature):
+        return ChatOpenAI(
+            model=LLM_NAME,
+            temperature=temperature,
+            base_url=LLM_BASE_URL,
+            api_key=os.getenv("GROQ_API_KEY"),
+        )
 
-    quiz_llm = ChatOpenAI(
-        model=LLM_NAME,
-        temperature=0.7
-    ).bind(
-        response_format={"type": "json_object"}
-    )
+    json_mode = {"response_format": {"type": "json_object"}}
 
-    flashcard_llm = ChatOpenAI(
-        model=LLM_NAME,
-        temperature=0.4
-    ).bind(
-        response_format={"type": "json_object"}
-    )
-
-    related_llm = ChatOpenAI(
-        model=LLM_NAME,
-        temperature=0.3
-    ).bind(
-        response_format={"type": "json_object"}
-    )
+    explain_llm = make_llm(0)
+    quiz_llm = make_llm(0.7).bind(**json_mode)
+    flashcard_llm = make_llm(0.4).bind(**json_mode)
+    related_llm = make_llm(0.3).bind(**json_mode)
 
     return explain_llm, quiz_llm, flashcard_llm, related_llm
-
 
 # =====================================================================
 # 2) Retrieval + explanation
@@ -195,6 +134,15 @@ def hybrid_search(
     alpha=ALPHA,
     top_k=TOP_K
 ):
+
+    if res.get("user_index") is not None:
+        qd = res["dense_model"].encode(
+            [query],
+            normalize_embeddings=True
+        )[0]
+        return library.search(
+            res["user_index"], query, qd, alpha=alpha, top_k=top_k
+        )
 
     query_dense = res["dense_model"].encode(
         [query],
@@ -299,6 +247,9 @@ def topic_in_lectures(
     ).content
 
     return not is_not_in_lectures(answer)
+
+
+SOURCE_MODES = ["Lectures only", "Web only", "Lectures + Web"]
 
 
 def build_prompt(
@@ -494,21 +445,41 @@ def answer_question(
 
         t0 = time.time()
 
-        chunks = hybrid_search(
-            question,
-            res
-        )
+        mode = st.session_state.get("source_mode", "Lectures only")
+        web_results = []
+        web_error = None
+
+        chunks = []
+
+        if mode != "Web only":
+            chunks = hybrid_search(
+                question,
+                res
+            )
+
+        if mode != "Lectures only":
+            web = web_search(question)
+            web_results = web["results"]
+            web_error = web["error"]
 
         t1 = time.time()
 
+        if mode == "Web only" and web_error:
+            st.error(f"Web search failed: {web_error}")
+            return False
+
+        if mode == "Lectures only":
+            prompt = build_prompt(question, chunks)
+        else:
+            prompt = build_web_prompt(question, chunks, web_results)
+
+        _rules = "\n".join(r for r in (style_rule(), language_rule()) if r)
+        if _rules:
+            prompt = "Rules for the answer:\n" + _rules + "\n\n" + prompt
+
         try:
 
-            answer = explain_llm.invoke(
-                build_prompt(
-                    question,
-                    chunks
-                )
-            ).content
+            answer = explain_llm.invoke(prompt).content
 
         except Exception as e:
 
@@ -543,6 +514,15 @@ def answer_question(
     st.session_state.question = question
     st.session_state.answer = answer
     st.session_state.chunks = chunks
+    st.session_state.web_results = web_results
+    st.session_state.web_error = web_error
+
+    try:
+        store.log_explain(
+            st.session_state.get("active_subject"), question, answer, mode
+        )
+    except Exception:
+        pass
     st.session_state.related_concepts = related_concepts
 
     st.session_state.timing = {
@@ -597,6 +577,9 @@ def get_style_examples(
     res,
     n=3
 ):
+
+    if not res["bank"]:
+        return []
 
     topic_vector = res["dense_model"].encode(
         [topic],
@@ -690,8 +673,7 @@ def build_quiz_prompt(
 Slides (the ONLY source of content you may use):
 {slides}
 
-Style examples from the Huawei HCIA-AI exam (copy their STYLE only, NOT their content; they may be about other topics):
-{examples}
+Write the questions in the style of a clear university exam.
 
 Rules:
 1. Write exactly {n_questions} questions. Every question and every correct answer must come from the slides above. No outside knowledge.
@@ -703,6 +685,8 @@ Rules:
 7. "source": the slide id the answer comes from.
 
 {avoid_text}
+
+{language_rule()}
 
 Return ONLY a JSON object in this format:
 
@@ -1064,6 +1048,8 @@ IMPORTANT RULES:
 11. Avoid generating duplicate or almost-identical points.
 12. Return ONLY JSON.
 
+{language_rule()}
+
 JSON FORMAT:
 
 {FLASHCARD_JSON_FORMAT}
@@ -1292,6 +1278,24 @@ def make_flashcards(
     st.session_state.flashcards = cards
     st.session_state.flashcard_chunks = retrieved_chunks
     st.session_state.flashcard_index = 0
+
+    try:
+        _to_save = []
+        for _c in cards:
+            _src = find_flashcard_source(_c, retrieved_chunks)
+            _to_save.append({
+                "point": _c["point"],
+                "lecture": _src["lecture"] if _src else "",
+                "page": _src["page"] if _src else None,
+                "importance": _c.get("importance"),
+            })
+        _new = store_cards.add_cards(
+            st.session_state.get("active_subject"), topic, _to_save
+        )
+        if _new:
+            st.toast(f"{_new} new cards added to Review")
+    except Exception:
+        pass
 
     return reasons
 
@@ -2349,6 +2353,31 @@ def render_quiz_page(
 
             st.session_state.quiz_chosen = chosen
 
+            try:
+                _items = []
+                for _i, _q in enumerate(st.session_state.quiz):
+                    _slide = find_chunk_in(
+                        st.session_state.quiz_chunks, _q["source"]
+                    )
+                    _items.append({
+                        "qtype": _q["type"],
+                        "question": _q["question"],
+                        "options": _q["options"],
+                        "correct": _q["answer"],
+                        "chosen": chosen[_i],
+                        "is_correct": grade_answer(chosen[_i], _q["answer"]),
+                        "explanation": _q.get("explanation", ""),
+                        "lecture": _slide["lecture"] if _slide else "",
+                        "page": _slide["page"] if _slide else None,
+                    })
+                store.save_quiz_batch(
+                    st.session_state.get("active_subject"),
+                    st.session_state.get("quiz_topic", ""),
+                    _items,
+                )
+            except Exception:
+                pass
+
             st.session_state.quiz_submitted = True
 
             st.rerun()
@@ -2615,7 +2644,7 @@ if "flashcard_examples" not in st.session_state:
 # 8) API key
 # =====================================================================
 
-if not os.getenv("OPENAI_API_KEY"):
+if not os.getenv("GROQ_API_KEY"):
 
     st.error(
         "OPENAI_API_KEY was not found. "
@@ -2637,9 +2666,7 @@ try:
 except Exception as e:
 
     st.error(
-        "Could not load `rag_db/` or "
-        "`question_bank.json`. "
-        "Run the notebook first.\n\n"
+        "Could not load the embedding model.\n\n"
         f"{e}"
     )
 
@@ -2647,6 +2674,116 @@ except Exception as e:
 
 
 explain_llm, quiz_llm, flashcard_llm, related_llm = load_llms()
+
+
+# =====================================================================
+# 9b) Subject selector (built-in lectures or the student's own PDFs)
+# =====================================================================
+
+BUILTIN_SUBJECT = None  # kept so older code still works: None = no subject
+LIBRARY_PAGE = "\U0001F4C2 My Library"
+DASHBOARD_PAGE = "\U0001F4CA Dashboard"
+REVIEW_PAGE = "\U0001F501 Review"
+SETTINGS_PAGE = "\u2699 Settings"
+SUBJECT_RESET_KEYS = {
+    "question": None, "answer": None, "chunks": [], "web_results": [],
+    "related_concepts": [], "concept_edges": [], "quiz": [],
+    "quiz_chunks": [], "quiz_submitted": False, "quiz_chosen": {},
+    "quiz_previous_questions": [], "flashcards": [],
+    "flashcard_chunks": [], "flashcard_index": 0,
+}
+
+
+def encode_for_library(texts):
+    return base_res["dense_model"].encode(
+        texts, normalize_embeddings=True, batch_size=32
+    )
+
+
+def make_subject_res(base, slug):
+    stamp = (library.DATA_DIR / slug / "chunks.json").stat().st_mtime
+    cache = st.session_state.get("_subject_cache")
+
+    if cache and cache[0] == (slug, stamp):
+        index = cache[1]
+    else:
+        index = library.load_index(slug)
+        st.session_state["_subject_cache"] = ((slug, stamp), index)
+
+    chunks = index["chunks"] if index else []
+
+    return {
+        "dense_model": base["dense_model"],
+        "user_index": index,
+        "stored_ids": [c["id"] for c in chunks],
+        "stored_docs": [c["text"] for c in chunks],
+        "stored_metas": [
+            {"lecture": c["lecture"], "page": c["page"]} for c in chunks
+        ],
+        "bank": [],
+        "bank_vectors": np.zeros((0, 1), dtype=np.float32),
+        "empty": index is None,
+    }
+
+
+if st.session_state.get("pending_subject") is not None:
+    st.session_state.active_subject = st.session_state.pending_subject
+    st.session_state.pending_subject = None
+
+_subjects = library.list_subjects()
+_names = {s["slug"]: f"{s['name']} ({s['n_chunks']} slides)" for s in _subjects}
+_options = [s["slug"] for s in _subjects]
+
+if st.session_state.get("active_subject") not in _options:
+    st.session_state.active_subject = _options[0] if _options else None
+
+st.sidebar.markdown("## Subject")
+
+if _options:
+    st.sidebar.selectbox(
+        "Subject",
+        _options,
+        format_func=lambda s: _names[s],
+        key="active_subject",
+        label_visibility="collapsed",
+    )
+else:
+    st.sidebar.caption("No subjects yet. Open My Library to create one.")
+
+if st.session_state.get("_last_subject") != st.session_state.active_subject:
+    for _k, _v in SUBJECT_RESET_KEYS.items():
+        st.session_state[_k] = _v
+    st.session_state._last_subject = st.session_state.active_subject
+
+    _sub = st.session_state.active_subject
+    if _sub:
+        try:
+            st.session_state.quiz_count = int(
+                store.get_setting(_sub, "quiz_count", N_QUIZ_QUESTIONS)
+            )
+            st.session_state.flashcard_count = int(
+                store.get_setting(_sub, "flashcard_count", FLASHCARD_DEFAULT_COUNT)
+            )
+        except Exception:
+            pass
+
+base_res = res
+
+NO_SUBJECT_RES = {
+    "dense_model": base_res["dense_model"],
+    "user_index": None,
+    "stored_ids": [],
+    "stored_docs": [],
+    "stored_metas": [],
+    "bank": [],
+    "bank_vectors": np.zeros((0, 1), dtype=np.float32),
+    "empty": True,
+}
+
+if st.session_state.active_subject is None:
+    res = NO_SUBJECT_RES
+else:
+    res = make_subject_res(base_res, st.session_state.active_subject)
 
 
 # =====================================================================
@@ -2689,9 +2826,20 @@ page = st.sidebar.radio(
         "💡 Explain Topic",
         "📝 Quiz",
         "📚 Flashcards"
+        , LIBRARY_PAGE
+        , DASHBOARD_PAGE
+        , REVIEW_PAGE
+        , SETTINGS_PAGE
     ],
     label_visibility="collapsed",
     key="page_radio"
+)
+
+st.sidebar.markdown("---")
+st.sidebar.radio(
+    "Answer from",
+    SOURCE_MODES,
+    key="source_mode",
 )
 
 if page == "📝 Quiz":
@@ -2703,6 +2851,519 @@ if page == "📝 Quiz":
         value=st.session_state.quiz_show_explanations,
         help="Turn off to just see your score and which answers were right or wrong, without the explanation text."
     )
+
+
+# =====================================================================
+# 11b) MY LIBRARY PAGE
+# =====================================================================
+
+def render_library_page():
+
+    st.title("My Library")
+    st.caption(
+        "Create a subject, upload your PDFs, then study from them: "
+        "explanations, quizzes and flashcards all use the subject "
+        "you pick in the sidebar."
+    )
+
+    for kind, text in st.session_state.pop("lib_msgs", []):
+        getattr(st, kind)(text)
+
+    with st.container(border=True):
+        st.subheader("New subject")
+        new_name = st.text_input(
+            "Subject name", key="lib_new_name", placeholder="e.g. Machine Learning"
+        )
+        if st.button("Create subject"):
+            try:
+                slug = library.create_subject(new_name)
+                st.session_state.pending_subject = slug
+                st.session_state.pop("lib_new_name", None)
+                st.session_state.lib_msgs = [("success", "Subject created. Now upload PDFs below.")]
+                st.rerun()
+            except library.LibraryError as e:
+                st.error(str(e))
+
+    slug = st.session_state.active_subject
+
+    if slug == BUILTIN_SUBJECT:
+        st.info("Create your first subject above, then upload your PDFs.")
+        return
+
+    info = next(s for s in library.list_subjects() if s["slug"] == slug)
+
+    with st.container(border=True):
+        st.subheader(f"Upload to: {info['name']}")
+        round_no = st.session_state.get("lib_upload_round", 0)
+        files = st.file_uploader(
+            "PDF files", type="pdf", accept_multiple_files=True,
+            key=f"lib_uploader_{round_no}",
+        )
+
+        if files and st.button("Add to subject", type="primary"):
+            msgs = []
+            bar = st.progress(0.0)
+            for i, f in enumerate(files):
+                try:
+                    report = library.add_pdf(
+                        slug, f.name, f.getvalue(), encode_for_library,
+                        progress=lambda done, total, i=i: bar.progress(
+                            min(1.0, (i + done / max(total, 1)) / len(files))
+                        ),
+                    )
+                    msgs.append(("success", f"{f.name}: {report['kept']} of {report['pages']} pages indexed."))
+                    if report["warning"]:
+                        msgs.append(("warning", f"{f.name}: {report['warning']}"))
+                except library.LibraryError as e:
+                    msgs.append(("error", f"{f.name}: {e}"))
+            st.session_state.lib_msgs = msgs
+            st.session_state.lib_upload_round = round_no + 1
+            st.rerun()
+
+    with st.container(border=True):
+        st.subheader("Files in this subject")
+        files_in = library.list_files(slug)
+        if not files_in:
+            st.caption("No files yet.")
+        for f in files_in:
+            c1, c2 = st.columns([5, 1])
+            c1.write(f"**{f['source']}**  ({f['kept']} of {f['pages']} pages, added {f['added']})")
+            if c2.button("Remove", key=f"lib_rm_{f['source']}"):
+                try:
+                    library.remove_file(slug, f["source"])
+                    st.session_state.lib_msgs = [("success", f"Removed {f['source']}.")]
+                except library.LibraryError as e:
+                    st.session_state.lib_msgs = [("error", str(e))]
+                st.rerun()
+
+    with st.expander("Delete this subject"):
+        st.warning("This deletes the subject and all its files. It cannot be undone.")
+        sure = st.checkbox("Yes, delete it", key=f"lib_sure_{slug}")
+        if st.button("Delete subject", disabled=not sure):
+            library.delete_subject(slug)
+            store.reset_subject(slug)
+            st.session_state.pending_subject = BUILTIN_SUBJECT
+            st.session_state.lib_msgs = [("success", "Subject deleted.")]
+            st.rerun()
+
+
+if st.session_state.active_subject is None:
+    page = LIBRARY_PAGE
+
+if page == LIBRARY_PAGE:
+
+    render_library_page()
+    st.stop()
+
+# =====================================================================
+# 11c) DASHBOARD PAGE
+# =====================================================================
+
+def render_dashboard_page():
+
+    import pandas as pd
+
+    slug = st.session_state.active_subject
+    name = next(
+        (s["name"] for s in library.list_subjects() if s["slug"] == slug), slug
+    )
+
+    st.title("Dashboard")
+    st.caption(f"Subject: {name}")
+
+    for kind, text in st.session_state.pop("dash_msgs", []):
+        getattr(st, kind)(text)
+
+    s = store.overall_stats(slug)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Questions answered", s["total"])
+    c2.metric(
+        "Accuracy",
+        f"{round(100 * s['correct'] / s['total'])}%" if s["total"] else "-",
+    )
+    c3.metric("Quizzes taken", s["quizzes"])
+    c4.metric("Topics explained", s["explains"])
+
+    if s["last_ts"]:
+        st.caption(f"Last quiz: {s['last_ts']}")
+
+    if not s["total"]:
+        st.info("Take a quiz and your results will appear here.")
+    else:
+        topics = store.topic_stats(slug)
+        weak = [t for t in topics if t["accuracy"] < 70]
+
+        if weak:
+            st.warning(
+                "Needs work: "
+                + ", ".join(f"{t['topic']} ({t['accuracy']}%)" for t in weak[:5])
+            )
+        else:
+            st.success("All your topics are at 70% or above. Keep going.")
+
+        st.subheader("Accuracy by topic")
+        df = pd.DataFrame(topics)
+        st.dataframe(
+            df.rename(columns={
+                "topic": "Topic", "total": "Answered",
+                "correct": "Correct", "accuracy": "Accuracy %",
+            }),
+            hide_index=True,
+        )
+        st.bar_chart(df.set_index("topic")["accuracy"])
+
+        days = store.daily_stats(slug)
+        if len(days) > 1:
+            st.subheader("Progress over time")
+            st.line_chart(
+                pd.DataFrame(days).set_index("day")["accuracy"]
+            )
+
+        st.subheader("My mistakes")
+        mistakes = store.recent_mistakes(slug, 30)
+
+        if not mistakes:
+            st.success("No mistakes recorded.")
+
+        for m in mistakes:
+            with st.expander(m["question"][:110]):
+                for letter, text in m["options"].items():
+                    tags = []
+                    if letter in m["correct"]:
+                        tags.append("correct")
+                    if letter in m["chosen"]:
+                        tags.append("your answer")
+                    suffix = f"  ({', '.join(tags)})" if tags else ""
+                    st.write(f"**{letter}.** {text}{suffix}")
+                if m["explanation"]:
+                    st.info(m["explanation"])
+                if m["lecture"]:
+                    st.caption(f"Source: {m['lecture']} p.{m['page']}")
+
+    history = store.recent_explains(slug, 20)
+
+    if history:
+        with st.expander("Questions I asked in Explain Topic"):
+            for h in history:
+                st.write(f"{h['ts']}  -  {h['question']}")
+
+    st.divider()
+    st.subheader("Clean up")
+
+    r = st.session_state.get("dash_round", 0)
+
+    with st.container(border=True):
+        st.write(
+            "**Reset progress** deletes the quiz results and history of this "
+            "subject. Your PDFs stay."
+        )
+        ok = st.checkbox("I understand", key=f"dash_ok_reset_{r}")
+        if st.button("Reset progress", disabled=not ok):
+            store.reset_progress_only(slug)
+            st.session_state.dash_round = r + 1
+            st.session_state.dash_msgs = [("success", "Progress reset.")]
+            st.rerun()
+
+    with st.container(border=True):
+        st.write(
+            "**Delete everything** removes ALL subjects, PDFs and progress. "
+            "You start from zero."
+        )
+        ok2 = st.checkbox("Yes, delete everything", key=f"dash_ok_wipe_{r}")
+        if st.button("Delete everything", disabled=not ok2):
+            for sub in library.list_subjects():
+                library.delete_subject(sub["slug"])
+            store.wipe_all()
+            st.session_state.pop("_subject_cache", None)
+            st.session_state.dash_round = r + 1
+            st.session_state.lib_msgs = [("success", "Everything was deleted.")]
+            st.rerun()
+
+
+if page == DASHBOARD_PAGE:
+
+    render_dashboard_page()
+    st.stop()
+
+# =====================================================================
+# 11d) REVIEW PAGE (spaced repetition + retry mistakes) and SETTINGS PAGE
+# =====================================================================
+
+LANGUAGE_CHOICES = ["Same as the question", "English", "Arabic"]
+STYLE_CHOICES = ["Normal", "Simple (like I am a beginner)", "In depth"]
+
+
+def _setting(key, default):
+    return store.get_setting(st.session_state.get("active_subject"), key, default)
+
+
+def language_rule():
+    lang = _setting("language", LANGUAGE_CHOICES[0])
+    if lang == "English":
+        return "Write the whole answer in English."
+    if lang == "Arabic":
+        return (
+            "Write the whole answer in Arabic. Keep technical terms, "
+            "formulas, slide ids and citations in English."
+        )
+    return ""
+
+
+def style_rule():
+    style = _setting("style", STYLE_CHOICES[0])
+    if style == STYLE_CHOICES[1]:
+        return "Explain very simply for a beginner, with one short everyday example."
+    if style == STYLE_CHOICES[2]:
+        return "Explain in depth: include every detail, step and formula found in the sources."
+    return ""
+
+
+def _intervals():
+    try:
+        return store_cards.parse_intervals(
+            ", ".join(str(n) for n in _setting("intervals", store_cards.DEFAULT_INTERVALS))
+        )
+    except ValueError:
+        return list(store_cards.DEFAULT_INTERVALS)
+
+
+def render_review_page():
+
+    slug = st.session_state.active_subject
+
+    st.title("Review")
+    st.caption("Come back to what you studied, at the times you chose.")
+
+    tab_cards, tab_mistakes = st.tabs(["Flashcards due", "Retry my mistakes"])
+
+    # ---------------- spaced repetition ----------------
+    with tab_cards:
+
+        if not _setting("srs_enabled", True):
+            st.info("Reminders are turned off. Turn them on in Settings.")
+        else:
+            intervals = _intervals()
+            c = store_cards.counts(slug)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Cards saved", c["total"])
+            m2.metric("Due now", c["due"])
+            m3.metric("Next review", c["next_due"] or "-")
+
+            if not c["total"]:
+                st.info(
+                    "Create flashcards in the Flashcards page and they are "
+                    "saved here automatically."
+                )
+            else:
+                due = store_cards.due_cards(slug, 1)
+
+                if not due:
+                    st.success("Nothing is due right now. Well done.")
+                else:
+                    card = due[0]
+                    shown = st.session_state.get("rv_card") == card["id"] and st.session_state.get("rv_shown")
+
+                    with st.container(border=True):
+                        where = f"{card['lecture']} p.{card['page']}" if card["lecture"] else ""
+                        st.caption(f"Topic: {card['topic'] or '-'}   |   {where}")
+                        if not shown:
+                            st.markdown("**Try to remember the key point from this topic.**")
+                        else:
+                            st.markdown(f"**{card['point']}**")
+
+                    if not shown:
+                        if st.button("Show answer", type="primary"):
+                            st.session_state.rv_card = card["id"]
+                            st.session_state.rv_shown = True
+                            st.rerun()
+                    else:
+                        labels = {
+                            "again": "Again",
+                            "hard": "Hard",
+                            "good": "Good",
+                            "easy": "Easy",
+                        }
+                        cols = st.columns(4)
+                        for col, grade in zip(cols, store_cards.GRADES):
+                            _, days = store_cards.next_step(card["step"], grade, intervals)
+                            when = "today" if days == 0 else f"{days}d"
+                            if col.button(f"{labels[grade]} ({when})", key=f"rv_{grade}"):
+                                store_cards.review(card["id"], grade, intervals)
+                                st.session_state.rv_shown = False
+                                st.rerun()
+
+    # ---------------- retry mistakes ----------------
+    with tab_mistakes:
+
+        mistakes = store.recent_mistakes(slug, 10)
+        result = st.session_state.get("rv_result")
+        rnd = st.session_state.get("rv_round", 0)
+
+        if result is not None:
+            score = sum(1 for _, _, ok in result if ok)
+            st.markdown(f"### Score {score} / {len(result)}")
+            for m, picked, ok in result:
+                with st.container(border=True):
+                    st.markdown(("Correct: " if ok else "Wrong: ") + f"**{m['question']}**")
+                    st.write("Your answer: " + (", ".join(picked) or "none"))
+                    st.write("Right answer: " + ", ".join(m["correct"]))
+                    if m["explanation"]:
+                        st.info(m["explanation"])
+            if st.button("Retry what is still wrong"):
+                st.session_state.rv_result = None
+                st.session_state.rv_round = rnd + 1
+                st.rerun()
+
+        elif not mistakes:
+            st.success("No open mistakes. Take a quiz and the questions you miss appear here.")
+
+        else:
+            st.caption(
+                f"{len(mistakes)} question(s) you got wrong. "
+                "Answer them again, no AI needed."
+            )
+            picks = {}
+            for i, m in enumerate(mistakes):
+                st.markdown(f"**{i + 1}. {m['question']}**")
+                letters = list(m["options"])
+                if len(m["correct"]) > 1:
+                    st.caption("Select all that apply")
+                    picks[i] = [
+                        L for L in letters
+                        if st.checkbox(f"{L}. {m['options'][L]}", key=f"rv{rnd}_{i}_{L}")
+                    ]
+                else:
+                    v = st.radio(
+                        "Choose one",
+                        letters,
+                        format_func=lambda L, m=m: f"{L}. {m['options'][L]}",
+                        index=None,
+                        key=f"rv{rnd}_{i}",
+                        label_visibility="collapsed",
+                    )
+                    picks[i] = [v] if v else []
+
+            if st.button("Check my answers", type="primary"):
+                out, items = [], []
+                for i, m in enumerate(mistakes):
+                    ok = set(picks[i]) == set(m["correct"])
+                    out.append((m, picks[i], ok))
+                    items.append({
+                        "qtype": "multiple" if len(m["correct"]) > 1 else "single",
+                        "question": m["question"], "options": m["options"],
+                        "correct": m["correct"], "chosen": picks[i],
+                        "is_correct": ok, "explanation": m["explanation"],
+                        "lecture": m["lecture"], "page": m["page"],
+                        "topic": m["topic"],
+                    })
+                store.save_quiz_batch(slug, "", items)
+                st.session_state.rv_result = out
+                st.rerun()
+
+
+def render_settings_page():
+
+    slug = st.session_state.active_subject
+    name = next(
+        (s["name"] for s in library.list_subjects() if s["slug"] == slug), slug
+    )
+
+    st.title("Settings")
+    st.caption(f"These settings belong to the subject: {name}")
+
+    for kind, text in st.session_state.pop("set_msgs", []):
+        getattr(st, kind)(text)
+
+    def pick(options, value):
+        return options.index(value) if value in options else 0
+
+    with st.container(border=True):
+        st.subheader("Answers")
+        lang = st.selectbox(
+            "Language of answers, quizzes and flashcards",
+            LANGUAGE_CHOICES,
+            index=pick(LANGUAGE_CHOICES, _setting("language", LANGUAGE_CHOICES[0])),
+            key=f"set_lang_{slug}",
+        )
+        style = st.selectbox(
+            "Explanation style",
+            STYLE_CHOICES,
+            index=pick(STYLE_CHOICES, _setting("style", STYLE_CHOICES[0])),
+            key=f"set_style_{slug}",
+        )
+
+    with st.container(border=True):
+        st.subheader("Defaults")
+        qn = st.number_input(
+            "Quiz questions", 1, QUIZ_MAX_COUNT,
+            int(_setting("quiz_count", N_QUIZ_QUESTIONS)), key=f"set_qn_{slug}",
+        )
+        fn = st.number_input(
+            "Flashcards per topic", 1, FLASHCARD_MAX_COUNT,
+            int(_setting("flashcard_count", FLASHCARD_DEFAULT_COUNT)), key=f"set_fn_{slug}",
+        )
+
+    with st.container(border=True):
+        st.subheader("Review reminders")
+        srs_on = st.checkbox(
+            "Schedule my flashcards for review",
+            value=bool(_setting("srs_enabled", True)), key=f"set_srs_{slug}",
+        )
+        iv_text = st.text_input(
+            "Days between reviews",
+            value=", ".join(str(n) for n in _setting("intervals", store_cards.DEFAULT_INTERVALS)),
+            help="A card you know moves to the next number. Example: 1, 3, 7, 14, 30",
+            key=f"set_iv_{slug}",
+        )
+
+    c1, c2 = st.columns(2)
+
+    if c1.button("Save settings", type="primary"):
+        try:
+            iv = store_cards.parse_intervals(iv_text)
+        except ValueError as e:
+            st.error(str(e))
+        else:
+            store.set_setting(slug, "language", lang)
+            store.set_setting(slug, "style", style)
+            store.set_setting(slug, "quiz_count", int(qn))
+            store.set_setting(slug, "flashcard_count", int(fn))
+            store.set_setting(slug, "srs_enabled", bool(srs_on))
+            store.set_setting(slug, "intervals", iv)
+            st.session_state.quiz_count = int(qn)
+            st.session_state.flashcard_count = int(fn)
+            st.session_state.set_msgs = [("success", "Settings saved.")]
+            st.rerun()
+
+    if c2.button("Back to defaults"):
+        for key in ("language", "style", "quiz_count", "flashcard_count", "srs_enabled", "intervals"):
+            store.set_setting(slug, key, None)
+        for key in list(st.session_state.keys()):
+            if key.startswith("set_") and key.endswith(slug):
+                del st.session_state[key]
+        st.session_state.set_msgs = [("success", "Back to defaults.")]
+        st.rerun()
+
+
+if page == REVIEW_PAGE:
+
+    render_review_page()
+    st.stop()
+
+if page == SETTINGS_PAGE:
+
+    render_settings_page()
+    st.stop()
+
+
+
+if res.get("empty"):
+
+    st.info(
+        "This subject has no slides yet. "
+        "Open My Library in the sidebar and upload a PDF."
+    )
+    st.stop()
 
 
 # =====================================================================
