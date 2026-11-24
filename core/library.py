@@ -489,6 +489,7 @@ def search(index, query, query_dense, alpha=0.5, top_k=3):
             "page": index["chunks"][i]["page"],
             "text": index["chunks"][i]["text"],
             "score": float(hybrid[i]),
+            "dense": float(dense_scores[i]),
         }
         for i in top
     ]

@@ -46,7 +46,7 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 LLM_NAME = "openai/gpt-oss-120b"
 LLM_BASE_URL = "https://api.groq.com/openai/v1"
 ALPHA = 0.5
-TOP_K = 3
+TOP_K = 5
 N_QUIZ_QUESTIONS = 3
 
 # Quiz page settings
@@ -207,6 +207,7 @@ def hybrid_search(
             "page": res["stored_metas"][pos]["page"],
             "text": res["stored_docs"][pos],
             "score": float(hybrid_scores[pos]),
+            "dense": float(dense_scores[pos]),
         })
 
     return top_chunks
@@ -280,7 +281,7 @@ How to answer:
 3. If the slides cover the question only partly, explain what they cover,
    then add one line saying what they do not cover.
 4. Reply "{NOT_FOUND_ANSWER}" ONLY if nothing in the context is related.
-5. Cite the slides you used, like [K-means p.12].
+5. Ignore slides that are not related to the question, and cite only the slides you actually used, like [K-means p.12].
 
 Context:
 {context}
