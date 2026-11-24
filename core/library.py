@@ -30,6 +30,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "user_data" / "subjects"
 
 MIN_CHARS = 30            # pages with less text are skipped (empty / title only)
+
 MAX_UPLOAD_MB = 50
 MAX_PAGES_PER_FILE = 600
 MAX_SUBJECT_NAME = 60
@@ -62,6 +63,7 @@ def _slugify(name):
 def _subject_dir(slug):
     # The slug always comes from _slugify, but check anyway: it becomes a path.
     if not re.fullmatch(r"[\w\-]+", slug or ""):
+
         raise LibraryError("Invalid subject.")
 
     d = DATA_DIR / slug
@@ -96,6 +98,7 @@ def _write_embeddings(path, matrix):
     tmp.replace(path)
 
 
+
 def _load_state(d):
     """Return (meta, chunks, embeddings) of a subject and check they match."""
 
@@ -126,6 +129,7 @@ def _save_state(d, meta, chunks, emb):
 
 
 def _fix_spaced_letters(text):
+
     # "Q U A N T I Z E D" -> "QUANTIZED" (pypdf sometimes splits words)
     pattern = r"\b(?:[A-Za-z0-9&\-] ){2,}[A-Za-z0-9&\-]\b"
     text = re.sub(pattern, lambda m: m.group(0).replace(" ", ""), text)
@@ -158,6 +162,7 @@ def create_subject(name):
     name = " ".join((name or "").split())
 
     if not name:
+
         raise LibraryError("Write a subject name first.")
 
     if len(name) > MAX_SUBJECT_NAME:
@@ -190,6 +195,7 @@ def list_subjects():
     """[{slug, name, n_files, n_chunks}], sorted by name."""
 
     if not DATA_DIR.exists():
+
         return []
 
     subjects = []
@@ -223,6 +229,7 @@ def delete_subject(slug):
     shutil.rmtree(_subject_dir(slug))
 
 
+
 def list_files(slug):
     """[{source, lecture, pages, kept, added}] of the uploaded files."""
 
@@ -254,6 +261,7 @@ def extract_pages(data):
             raise LibraryError(
                 f"This PDF has {n_pages} pages (max {MAX_PAGES_PER_FILE}). "
                 "Split it into smaller files."
+
             )
 
         texts = []
@@ -287,6 +295,7 @@ def add_pdf(slug, filename, data, encode_fn, progress=None):
 
     filename = Path(filename or "").name  # never trust folders in a name
 
+
     if not filename.lower().endswith(".pdf"):
         raise LibraryError("Only PDF files are supported for now.")
 
@@ -318,6 +327,7 @@ def add_pdf(slug, filename, data, encode_fn, progress=None):
             continue
 
         if text in seen:
+
             skipped_duplicate += 1
             continue
 
@@ -350,6 +360,7 @@ def add_pdf(slug, filename, data, encode_fn, progress=None):
             parts.append(part)
 
             if progress:
+
                 progress(min(start + EMBED_BATCH, len(texts)), len(texts))
 
         new_emb = np.vstack(parts)
@@ -382,6 +393,7 @@ def add_pdf(slug, filename, data, encode_fn, progress=None):
     n_pages = len(pages_text)
 
     if n_pages and skipped_empty == n_pages:
+
         warning = (
             "No readable text in this file (a scanned or image-only PDF). "
             "Nothing was added."
@@ -413,6 +425,7 @@ def remove_file(slug, filename):
         raise LibraryError("This file is not in the subject.")
 
     chunks, emb = _drop_source(chunks, emb, filename)
+
 
     del meta["files"][filename]
 
@@ -446,6 +459,7 @@ def load_index(slug):
 
     docs = [c["text"] for c in chunks]
 
+
     tfidf = TfidfVectorizer(lowercase=True, stop_words="english")
 
     try:
@@ -478,6 +492,7 @@ def search(index, query, query_dense, alpha=0.5, top_k=3):
     else:
         sparse_scores = np.zeros_like(dense_scores)
 
+
     hybrid = alpha * _min_max(dense_scores) + (1 - alpha) * _min_max(sparse_scores)
 
     top = np.argsort(hybrid)[::-1][:top_k]
@@ -489,7 +504,6 @@ def search(index, query, query_dense, alpha=0.5, top_k=3):
             "page": index["chunks"][i]["page"],
             "text": index["chunks"][i]["text"],
             "score": float(hybrid[i]),
-            "dense": float(dense_scores[i]),
         }
         for i in top
     ]

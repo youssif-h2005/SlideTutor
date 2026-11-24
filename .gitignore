@@ -8,3 +8,8 @@ venv/
 
 user_data/
 .streamlit/secrets.toml
+
+*.bak_*
+patch_*.py
+New Text Document*.md
+project_summary.txt
