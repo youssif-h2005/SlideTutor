@@ -347,14 +347,21 @@ How to answer:
 2. Explain clearly using only those sentences. Do not add outside knowledge.
 3. Write like a tutor in a chat: go straight to the explanation, short
    paragraphs or bullets, usually 120-300 words. No long dumps.
-4. Write formulas in LaTeX: $...$ for inline math, $$...$$ for display math.
-5. No opening or closing filler: no "Sure", no "I hope this helps",
-   no summary of what you just said, no offers of further help.
-6. If the slides cover the question only partly, explain what they cover,
+4. Write math ONLY inside $...$ (inline) or $$...$$ (display). Never write
+   LaTeX commands like \\rightarrow or \\nabla outside $ delimiters.
+5. No Markdown tables and no HTML tags (no <br>): use short bullet lists.
+   The pipe character | only ever appears inside $...$ math.
+6. Slide text may contain OCR errors (garbled or reversed words). Never quote
+   garbled text and never quote slide text verbatim beyond a few words:
+   paraphrase the meaning, and skip unreadable fragments.
+7. No opening or closing filler: no "Sure", no "I hope this helps",
+   no "let me know", no summary of what you just said, no offers of
+   further help. End after the last point.
+8. If the slides cover the question only partly, explain what they cover,
    then add one line saying what they do not cover.
-7. Reply "{NOT_FOUND_ANSWER}" ONLY if nothing in the context is related.
-8. Ignore slides that are not related to the question, and cite only the
-   slides you actually used, like [K-means p.12].
+9. Reply "{NOT_FOUND_ANSWER}" ONLY if nothing in the context is related.
+10. Ignore slides that are not related to the question, and cite only the
+    slides you actually used, like [K-means p.12].
 
 Context:
 {context}
@@ -555,7 +562,7 @@ def answer_question(
 
         try:
 
-            answer = explain_llm.invoke(prompt).content
+            answer = clean_answer(explain_llm.invoke(prompt).content)
 
         except Exception as e:
 
@@ -1751,6 +1758,50 @@ def buddy_html():
 """
 
 
+_TAG_RE = re.compile(
+    r"\[\s*(?:AI|artificial intelligence|general knowledge|model)"
+    r"[^\]]{0,40}\]",
+    re.I,
+)
+_FILLER_RE = re.compile(
+    r"(hope this|let me know|feel free|happy to help|don'?t hesitate"
+    r"|if you (?:have|want|need)|glad to|اتمنى|أتمنى|يسعدني|لا تتردد"
+    r"|لو عايز|لو عندك)",
+    re.I,
+)
+_ENTITY_RE = re.compile(r"&(?:amp;)?(lt|gt|amp|quot|nbsp);")
+
+
+def clean_answer(text):
+    """Deterministic cleanup of the raw model answer.
+
+    Removes bracketed source tags the prompt bans but free models still
+    emit ([AI knowledge]), unescapes stray HTML entities, and trims
+    closing filler sentences.
+    """
+    if not text:
+        return text
+    text = _TAG_RE.sub("", text)
+    text = _ENTITY_RE.sub(
+        lambda m: {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "nbsp": " "}[
+            m.group(1)
+        ],
+        text,
+    )
+    lines = text.rstrip().splitlines()
+    while lines:
+        last = lines[-1].strip().strip("*_# ")
+        if not last:
+            lines.pop()
+            continue
+        words = last.split()
+        if _FILLER_RE.search(last) and len(words) <= 25:
+            lines.pop()
+            continue
+        break
+    return "\n".join(lines).strip()
+
+
 def fix_math(md):
     """Convert \\(...\\) and \\[...\\] LaTeX delimiters to $...$ / $$...$$
     so Streamlit renders the math instead of printing raw code."""
@@ -1767,6 +1818,12 @@ def fix_math(md):
         lambda m: "$" + m.group(1).strip() + "$",
         md,
         flags=re.S,
+    )
+    # ( ... \cmd ... ) with a LaTeX command but no $ delimiters -> $...$
+    md = re.sub(
+        r"\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)",
+        lambda m: "$(" + m.group(1).strip() + ")$",
+        md,
     )
     return md
 

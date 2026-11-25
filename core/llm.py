@@ -86,6 +86,10 @@ def make_llm(provider, model, api_key, temperature=0.0, json_mode=False):
         temperature=temperature,
         base_url=info["base_url"],
         api_key=api_key,
+        # Free tiers can stall or rate-limit: fail with an error message
+        # instead of leaving the app greyed out on a hung request.
+        request_timeout=90,
+        max_retries=2,
     )
     if json_mode:
         try:
