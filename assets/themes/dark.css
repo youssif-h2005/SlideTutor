@@ -1,0 +1,322 @@
+/* ============ Dark formal theme ============ */
+@import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=Inter:wght@400;500;600&display=swap');
+
+:root {
+  --paper: #17191D;
+  --surface: #21242B;
+  --border: #33373F;
+  --ink: #E8E6E1;
+  --muted: #9AA1AC;
+  --navy: #8FB3E0;
+  --navy-soft: #26303E;
+  --gold: #C9A95C;
+  --right: #1E2E24;
+  --right-edge: #4C9A6C;
+  --wrong: #332220;
+  --wrong-edge: #C26A58;
+  --missed: #332D1E;
+  --missed-edge: #C9A95C;
+}
+
+html, body, .stApp, .stApp *:not([data-testid="stIconMaterial"]) {
+  font-family: 'Inter', 'Segoe UI', sans-serif;
+}
+
+.stApp { background: var(--paper); color: var(--ink); }
+
+header[data-testid="stHeader"] { background: transparent; }
+#MainMenu, footer { visibility: hidden; }
+.block-container { padding-top: 1.2rem; padding-bottom: 2rem; max-width: 1100px; }
+
+h1, h2, h3, .hero h1, p, span, label, .stMarkdown {
+  color: var(--ink);
+}
+h1, h2, h3, .hero h1 {
+  font-family: 'Source Serif 4', Georgia, 'Times New Roman', serif;
+  letter-spacing: 0.2px;
+}
+
+section[data-testid="stSidebar"] {
+  background: #1C1F25;
+  border-right: 1px solid var(--border);
+}
+section[data-testid="stSidebar"] * { color: var(--ink); }
+
+/* Inputs and widgets on dark */
+.stTextInput input, .stNumberInput input, .stSelectbox div[data-baseweb="select"] > div,
+.stTextArea textarea {
+  background: #1C1F25 !important;
+  color: var(--ink) !important;
+  border-color: var(--border) !important;
+}
+div[data-baseweb="popover"] ul, div[data-baseweb="menu"] ul {
+  background: #21242B !important;
+}
+div[data-baseweb="popover"] li, div[data-baseweb="menu"] li {
+  color: var(--ink) !important;
+}
+
+.stButton > button, .stFormSubmitButton > button {
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #262A32;
+  color: var(--ink);
+}
+.stButton > button[kind="primary"],
+.stFormSubmitButton > button[kind="primary"] {
+  background: var(--navy);
+  border: 1px solid var(--navy);
+  color: #17191D;
+  font-weight: 600;
+}
+.stButton > button[kind="primary"]:hover,
+.stFormSubmitButton > button[kind="primary"]:hover {
+  background: #A3C2E8;
+  border-color: #A3C2E8;
+}
+
+div[data-testid="stVerticalBlockBorderWrapper"] {
+  background: var(--surface);
+  border: 1px solid var(--border) !important;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* ============ Top bar ============ */
+.topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 16px;
+  margin-bottom: 10px;
+}
+.brand {
+  display: flex; align-items: center; gap: 10px;
+  font-family: 'Source Serif 4', Georgia, serif;
+  font-weight: 700; font-size: 18px; color: var(--navy);
+}
+.logo {
+  width: 32px; height: 32px; border-radius: 6px;
+  background: var(--navy); color: #17191D;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700;
+}
+.chip {
+  font-size: 13px; font-weight: 500; color: var(--navy);
+  padding: 5px 12px; border-radius: 999px;
+  background: var(--navy-soft);
+  border: 1px solid #33445A;
+}
+
+/* ============ Hero ============ */
+.hero { text-align: center; margin: 18px 0 8px; }
+.hero h1 { font-size: 2.1rem; font-weight: 700; margin-bottom: 6px; }
+.hero .hl { color: var(--navy); border-bottom: 3px solid var(--gold); }
+.hero p { color: var(--muted); font-size: 15px; }
+
+.try-label {
+  text-align: center; color: var(--muted);
+  font-size: 13px; font-weight: 600;
+  letter-spacing: 0.4px; text-transform: uppercase;
+  margin: 14px 0 6px;
+}
+
+/* ============ Task card ============ */
+.task-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--navy);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.task-title {
+  font-size: 12px; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.5px;
+  margin-bottom: 6px;
+}
+.task-body { font-size: 14px; color: var(--ink); line-height: 1.6; }
+.task-card.floating { border-left-color: var(--gold); }
+
+/* ============ Question + options ============ */
+.question-bubble {
+  background: var(--navy);
+  color: #17191D;
+  border-radius: 8px;
+  padding: 12px 16px;
+  font-size: 16px; font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.qtitle { margin: 14px 0 8px; font-size: 15px; }
+.qtype {
+  display: inline-block;
+  font-size: 11.5px; font-weight: 600;
+  padding: 3px 10px; border-radius: 999px;
+  text-transform: uppercase; letter-spacing: 0.4px;
+}
+.qtype.single { background: var(--navy-soft); color: var(--navy); }
+.qtype.multiple { background: #37301F; color: var(--gold); }
+
+.opt {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 5px 0;
+  font-size: 14px;
+  background: var(--surface);
+}
+.opt.right { background: var(--right); border-color: var(--right-edge); }
+.opt.wrong { background: var(--wrong); border-color: var(--wrong-edge); }
+.opt.missed { background: var(--missed); border-color: var(--missed-edge); }
+.opt-tag { float: right; font-size: 12px; font-weight: 600; color: var(--muted); }
+
+.score, .ref-src {
+  font-size: 12px; color: var(--muted);
+  background: #262A32; border: 1px solid var(--border);
+  padding: 2px 8px; border-radius: 999px;
+}
+.score { font-size: 11.5px; }
+.score-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--gold);
+  border-radius: 8px;
+  padding: 12px 16px;
+  font-size: 17px;
+  margin: 10px 0 16px;
+}
+
+.stats { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 18px; }
+
+a { color: var(--navy); }
+
+/* ============ Study buddy (calm) ============ */
+.stage { display: flex; justify-content: center; margin: 4px 0 0; }
+.buddy { position: relative; height: 150px; animation: float 4s ease-in-out infinite; }
+.buddy img { height: 100%; width: auto; display: block;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.4)); }
+/* thinking bubble with "typing" dots, next to her head */
+.thinking {
+  position: absolute; top: 0; right: -58px; display: flex; gap: 6px;
+  background: #262A32; border: 1px solid var(--border);
+  border-radius: 999px; padding: 10px 14px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+.thinking::after {
+  content: ""; position: absolute; left: 6px; bottom: -12px; width: 10px; height: 10px;
+  background: #262A32; border: 1px solid var(--border); border-radius: 50%;
+}
+.thinking span {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--navy);
+  animation: think 1.4s ease-in-out infinite;
+}
+.thinking span:nth-child(2) { animation-delay: 0.2s; }
+.thinking span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes think { 0%, 60%, 100% { transform: translateY(0); opacity: 0.45; } 30% { transform: translateY(-5px); opacity: 1; } }
+@keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+
+/* ============ Dark fixes: chat bar, dropdowns, radios, widgets ============ */
+div[data-testid="stBottom"] > div {
+  background: var(--paper) !important;
+}
+div[data-testid="stChatInput"],
+div[data-testid="stChatInput"] > div {
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+}
+div[data-testid="stChatInput"] textarea {
+  background: transparent !important;
+  color: var(--ink) !important;
+}
+div[data-testid="stChatInput"] textarea::placeholder {
+  color: var(--muted) !important;
+}
+div[data-testid="stChatInput"] button {
+  color: var(--muted) !important;
+}
+
+/* Selectbox value box + dropdown menu, everywhere (sidebar and pages) */
+/* Selectbox (Streamlit 1.64 react-aria ComboBox) */
+[data-testid="stSelectbox"] .react-aria-ComboBox [role="group"] {
+  background: #1C1F25 !important;
+  border-color: var(--border) !important;
+}
+[data-testid="stSelectbox"] input[role="combobox"] {
+  color: var(--ink) !important;
+  caret-color: var(--ink);
+}
+[data-testid="stSelectbox"] button[aria-label="Open"] {
+  color: var(--muted) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"],
+[role="listbox"] {
+  background: #21242B !important;
+  border: 1px solid var(--border) !important;
+}
+[role="listbox"] [role="option"],
+[role="listbox"] [role="option"] div {
+  background: #21242B !important;
+  color: var(--ink) !important;
+}
+[role="listbox"] [role="option"]:hover,
+[role="listbox"] [role="option"][data-focused="true"],
+[role="listbox"] [role="option"][aria-selected="true"],
+[role="listbox"] [role="option"][aria-selected="true"] div {
+  background: #2B303A !important;
+}
+
+/* Radio / checkbox labels and markers */
+div[role="radiogroup"] label,
+div[role="radiogroup"] label p,
+.stCheckbox label,
+.stCheckbox label p {
+  color: var(--ink) !important;
+}
+input[type="radio"], input[type="checkbox"] { accent-color: var(--navy); }
+/* Radio circles (Streamlit 1.64 react-aria) */
+[data-testid="stRadioOption"] > div > div:first-child {
+  background: transparent !important;
+  border: 2px solid var(--muted) !important;
+}
+[data-testid="stRadioOption"] > div > div:first-child > div {
+  background: transparent !important;
+}
+[data-testid="stRadioOption"][data-selected="true"] > div > div:first-child {
+  border-color: var(--navy) !important;
+}
+[data-testid="stRadioOption"][data-selected="true"] > div > div:first-child > div {
+  background: var(--navy) !important;
+}
+
+/* Captions, metrics, tabs, expanders, alerts */
+.stCaption, small, [data-testid="stCaptionContainer"] {
+  color: var(--muted) !important;
+}
+[data-testid="stMetricValue"], [data-testid="stMetricLabel"],
+[data-testid="stMetricDelta"] {
+  color: var(--ink) !important;
+}
+button[data-baseweb="tab"], button[data-baseweb="tab"] p {
+  color: var(--ink) !important;
+}
+div[data-testid="stExpander"] details {
+  background: var(--surface);
+  border-color: var(--border) !important;
+}
+div[data-testid="stExpander"] summary, div[data-testid="stExpander"] summary p {
+  color: var(--ink) !important;
+}
+div[data-testid="stAlert"] {
+  background-color: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+}
+div[data-testid="stAlert"] p, div[data-testid="stAlert"] span {
+  color: var(--ink) !important;
+}
+
+/* Tables */
+[data-testid="stDataFrame"], .stTable {
+  color: var(--ink);
+}

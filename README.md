@@ -1,185 +1,82 @@
 # HCIA-AI Study Assistant
 
 A study assistant built on our NTI lecture slides.
-Ask about any lecture topic and get an answer **only from our slides**, with the page it came from.
-Then test yourself with an exam-style quiz, or revise with flashcards.
+Upload your lecture PDFs, ask about any topic and get an answer from your slides (with the page it came from), the web, the AI, or a mix you choose.
+Then test yourself with unlimited exam-style quizzes, flashcards with spaced repetition, lecture summaries, a study reference, and a roadmap built from your own results.
 
 NTI AI graduation project · Kareem · Basmala · Youssif
 
-![Home screen of the Study Assistant: ask a question about any lecture, or try one of the example questions](assets/screenshot_home.png)
+![Home screen of the Study Assistant](assets/screenshot_home.png)
 
 ---
-
-## The problem
-
-- The course has **24 PDFs (1,105 pages)**. Finding the slide that explains one idea means scrolling through hundreds of pages.
-- ChatGPT answers from the internet, not from our lectures, and it can be wrong (hallucination).
 
 ## What the app does
 
-A Streamlit app with 3 modes in the sidebar:
+Pages in the sidebar:
 
-| Mode | What it does |
+| Page | What it does |
 | --- | --- |
-|  **Explain Topic** | Finds the 3 closest slides and explains **only from them**, with citations like `[K-means p.21]`. Outside the lectures (e.g. "Who won the World Cup?") it answers *"I don't know based on the lectures."* |
-|  **Quiz** | 1–10 multiple-choice questions (3 by default) in the Huawei HCIA-AI exam style, written from the 5 closest slides. Single and "select all that apply" questions, graded all-or-nothing like the real exam. "New quiz on this topic" avoids repeated questions. |
-|  **Flashcards** | 1–30 key points (10 by default) from the 6 closest slides. Settings: difficulty, core vs core + supporting concepts, formulas, examples. Previous / Shuffle / Next. |
+| **Explain Topic** | Hybrid search (meaning + words, with a free local reranker) over your slides, then a grounded answer with citations like `[K-means p.21]`. Answer sources are your choice: **Lectures only**, **Web only**, **AI only**, **Lectures + Web**, or **Lectures + Web + AI** (each part is marked). |
+| **Quiz** | 1–25 multiple-choice questions per batch, written only from your slides, in the HCIA-AI exam style (few-shot from the real question bank). "Add more questions" keeps generating new batches — questions you have already met are never repeated, across sessions. |
+| **Flashcards** | Key points from the slides, with spaced-repetition review on the Review page. |
+| **Summaries** | One structured summary per lecture (overview, main ideas, key terms, exam points), cited by page. |
+| **Reference** | The key terms of each lecture with one-line definitions and page numbers, filterable. |
+| **Roadmap** | An ordered study plan built from your lectures and your quiz results, with priorities. |
+| **Dashboard** | Accuracy per topic, progress over time, your mistakes, weakness analysis, and one-click "quiz me on my weakest topic". |
+| **Settings** | Pick the AI provider and model, answer language (English / Arabic), style, quiz and flashcard defaults. |
 
-Under every answer:
+## Models: free, and your choice
 
-- **You may also want to learn**: up to 5 related concepts, taken only from the same 3 slides. Click one to explain it.
-- **Quiz me on this** / **Flashcards on this**: jump to the other pages with the same topic.
-- **Concept Map**: every topic asked in the session and its related concepts, in one graph.
+Groq and Google Gemini have a free tier and need only an API key
+(Hugging Face is also supported, but it has no free tier: it needs a PRO account or purchased credits):
 
-A topic that is not in the lectures gets no quiz and no flashcards.
-
-![Explain page: the answer cites KNN p.53 and Feature Scaling p.15, then related concepts and the quiz / flashcards buttons](assets/screenshot_explain.png)
-
----
-
-## How it works (10 steps)
-
-Steps 1–4 run **once** in the notebook. Steps 5–8 run **every time** the student asks, in the app.
-
-| # | Step | What happens |
+| Provider | Free-tier models (verified November 2026) | Key |
 | --- | --- | --- |
-| 1 | Data | NTI lecture PDFs (text read with `pypdf`) + an HCIA-AI question bank (Word → JSON with `python-docx` and regex) |
-| 2 | EDA | Check how much text we can read from every PDF |
-| 3 | Preprocessing | Clean the text, one slide = one chunk |
-| 4 | Storage | Embeddings + TF-IDF, saved in ChromaDB |
-| 5 | Retrieval | Hybrid search: meaning + words |
-| 6 | Answer | RAG with `gpt-4o-mini` (temperature 0) + related concepts |
-| 7 | Quiz | Slides = content, 3 closest bank questions = style (few-shot) |
-| 8 | Flashcards | One key point per card, checked and de-duplicated |
-| 9 | Evaluation | Hit@3 for retrieval, and the real exam bank end to end |
-| 10 | App | Streamlit |
+| Groq (free) | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` | [console.groq.com/keys](https://console.groq.com/keys) |
+| Google Gemini (free) | `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.1-flash-lite` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| Hugging Face (paid) | any Inference Providers model | [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) |
 
-### Data and EDA decisions
+You can also type any other model id, or paste your own key in Settings (session only, never saved).
+Web search uses [Tavily](https://app.tavily.com) (free tier) and is only needed for the "Web" modes.
 
-- **24 PDFs, 1,105 pages.** Two files removed:
-  - `gradient boosting regression _ example.pdf`: an exact copy (checked in code, page by page).
-  - `Linear_Regression-1 2.pdf`: 79 pages of images, 0 characters of text (the text version is kept).
-- 6 lectures have 19–40% screenshot pages with no readable text: a known limitation.
-- Both decision tree files are kept: the small one has 11 new pages; the repeated pages are removed in step 3.
-- Both removed files are in `excluded/`.
+## Accuracy (measured, not guessed)
 
-### Preprocessing
+- **Retrieval Hit@3** on 24 hand-labeled questions: 83% hybrid, **88% with the reranker** (paraphrased questions 69% → 77%). The reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) is free and runs locally on CPU.
+- **Bank evaluation** (`bank_eval_results.json`, 129 real HCIA questions): 76 correct (58.9%), 9 wrong (7.0%), 44 not in lectures (34.1%); of the attempted 85, 89.4% correct.
+- Re-run the bank evaluation with any provider: `python eval_bank.py` (see the file's docstring).
 
-- `fix_spaced_letters`: pypdf sometimes splits words into letters (`Q U A N T I Z E D` → `QUANTIZED`).
-- Skip pages with fewer than 30 characters (empty or title-only) and exact duplicate pages.
-- **1,015 pages → 887 chunks** (100 empty, 28 duplicates removed).
-- **One slide = one chunk.** We first tried agentic chunking (the LLM decides where a chunk ends): it lost the page numbers and needed one LLM call per paragraph. The experiment is in the notebook appendix.
-- The lecture name is added at the start of every chunk (`[K-means]\n...`), because many slides never say their topic.
-- The longest chunk is 370 tokens (average 96), under the 512-token limit of the embedding model, so no chunk is cut.
+## Run it
 
-### Storage and retrieval
-
-- Dense: `BAAI/bge-small-en-v1.5` (384 numbers per slide), cosine similarity, stored in ChromaDB (`rag_db/`).
-- Sparse: `TfidfVectorizer(stop_words="english")`, 4,917 words, fit on the slides only (no data leakage: the question is only transformed).
-- Both scores are min-max scaled to 0–1, then combined:
+Locally:
 
 ```
-score = 0.5 × meaning + 0.5 × words
-```
-
-### Why RAG and not a fine-tuned model or an agent?
-
-- RAG answers from our slides and can cite the page. No training needed.
-- The flow is fixed (search → answer), so a simple pipeline is cheaper, faster and more predictable than an agent.
-
----
-
-## Evaluation
-
-### 1. Retrieval: Hit@3 (24 hand-labeled questions)
-
-Is the right slide in the top 3?
-
-| alpha (weight of meaning) | Hit@3 |
-| --- | --- |
-| 0 (words only) | 70.8% |
-| 0.25 | 75.0% |
-| **0.5 (used in the app)** | **83.3%** |
-| 0.75 | 83.3% |
-| 1 (meaning only) | 79.2% |
-
-![Hit@3 by alpha](assets/eval_hit_at_3.png)
-
-### 2. End to end: 129 real exam questions
-
-The system answers each bank question from the lectures only, then we compare with the answer key (1 question excluded because the key itself was wrong).
-
-- **66%** of the exam is covered by our lectures (85 / 129).
-- **89%** correct when the lectures cover the question (76 / 85).
-- Single choice 98% · multiple choice 62%.
-
-![Bank results by section](assets/bank_eval.png)
-
----
-
-## Setup
-
-Tested on Windows with Python 3.11.
-
-```bash
-git clone https://github.com/karieem9/HCIA-AI-RAG-System.git
-cd HCIA-AI-RAG-System
 pip install -r requirements.txt
-```
-
-Create a file named `.env` next to `app.py`:
-
-```
-OPENAI_API_KEY=sk-...
-```
-
-Run the app:
-
-```bash
+copy .streamlit\secrets.toml.example .streamlit\secrets.toml   # add your key
 python -m streamlit run app.py
 ```
 
-The first start takes ~10 seconds (loading PyTorch and the embedding model; the model is downloaded once on the first run).
+On Streamlit Community Cloud (free):
 
-The notebook is **not** needed to run the app: `rag_db/` and `question_bank.json` are already in the repo.
-Run `Study_Assistant_Pipeline.ipynb` only to rebuild the index or re-run the evaluations.
+1. Push this repo to GitHub (it can stay **Private**).
+2. On [share.streamlit.io](https://share.streamlit.io), create an app from the repo, main file `app.py`.
+3. In the app's **Settings → Secrets**, paste the lines from `.streamlit/secrets.toml.example` with your key.
 
-### Dependencies
+No API key is ever stored in the repo.
 
-See `requirements.txt`. Main ones: `streamlit`, `chromadb` (must stay on the pinned version: `rag_db/` was built with it), `sentence-transformers`, `torch` (CPU-only build), `scikit-learn`, `langchain-openai`, `python-dotenv`. Notebook only: `pypdf`, `python-docx`, `pandas`, `matplotlib`.
+## How it works
 
-### We Deployed our app on Streamlit Community Cloud
+1. You create a subject and upload lecture PDFs (**My Library**). Each page becomes one chunk; a local embedding model (`BAAI/bge-small-en-v1.5`) indexes them.
+2. Retrieval is hybrid: 0.5 dense + 0.5 TF-IDF, then a cross-encoder reranks the top 10 (optional, on by default).
+3. The LLM answers only from the retrieved slides (and cites them), or from the sources you picked.
+4. The notebook `Study_Assistant_Pipeline.ipynb` documents the original indexing pipeline, EDA and evaluations on the course's 24 PDFs (`pages.json`, `rag_db/`, `question_bank.json`).
 
-https://hcia-ai-study-assistant-mj9cxbrdsuhyisjcwremwj.streamlit.app/
-
----
-
-## Project structure
+## Project layout
 
 ```
-├── app.py                          Streamlit app (only reads rag_db/ and question_bank.json)
-├── Study_Assistant_Pipeline.ipynb  EDA, preprocessing, indexing, evaluations
-├── requirements.txt
-├── rag_db/                         ChromaDB index (887 slides)
-├── pages.json                      the 887 chunks
-├── question_bank.json              130 exam questions (100 single, 30 multiple)
-├── question_bank.docx / question_bank_answer_key.docx
-├── bank_eval_results.json          results of evaluation 2
-├── lectures/                       22 lecture PDFs
-├── excluded/                       2 removed PDFs
-├── assets/                         CSS, images, evaluation charts
-└── .streamlit/config.toml
+app.py                      ← the Streamlit app
+core/                       ← library, storage, flashcards, bank, LLM providers, generators
+assets/                     ← theme, screenshots, evaluation charts
+.streamlit/config.toml      ← theme
+eval_bank.py                ← re-run the HCIA bank evaluation
+Study_Assistant_Pipeline.ipynb  ← build + evaluation notebook
 ```
-
----
-
-## Limitations and future work
-
-| Limitation | Future work |
-| --- | --- |
-| Text inside screenshots is not read | A vision model to read the images |
-| English questions only (`bge-small-en`) | A multilingual embedding model for Arabic |
-| Small retrieval test set (24 questions) | More labeled test questions |
-| Multiple choice is harder (62%): the 3 slides often mention only some correct options | Send more slides to the LLM |
-| Some exam topics are not in our lectures (e.g. Parallel Training, Frameworks & Tools) | Add more study sources |
-| The "not in the lectures" decision comes from the prompt, not a score threshold | A retrieval score threshold |

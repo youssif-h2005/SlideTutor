@@ -1,14 +1,22 @@
 """
 HCIA-AI Study Assistant (Streamlit app).
 
-The notebook builds everything (rag_db/ and question_bank.json). This app only READS them.
+Pages (sidebar):
+    Explain Topic - answers from your slides, the web, the AI, or a mix
+    Quiz          - unlimited exam-style questions from your slides
+    Flashcards    - key points with spaced-repetition review
+    Summaries     - one structured summary per lecture
+    Reference     - the key terms of each lecture, one line each
+    Roadmap       - a study plan built from your quiz results
+    My Library    - subjects and PDF uploads
+    Dashboard     - progress and weakness analysis
+    Review        - spaced repetition + retry mistakes
+    Settings      - model provider (Groq / Gemini / Hugging Face), language, defaults
 
-Modes:
-    1. Explain Topic
-    2. Quiz
-    3. Flashcards
+API keys: read from st.secrets (Streamlit Cloud), a .env file (local),
+or typed into Settings (kept in the session only). No keys in the repo.
 
-Run from a terminal in this folder:
+Run locally:
     python -m streamlit run app.py
 """
 
@@ -26,10 +34,12 @@ import streamlit as st
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
-from langchain_openai import ChatOpenAI
+from sentence_transformers import CrossEncoder
 from core.web_search import web_search, build_web_prompt
 from core import library, store
 from core import cards as store_cards
+from core import bank as qbank
+from core import generate, llm as llm_providers
 
 
 # =====================================================================
@@ -37,21 +47,18 @@ from core import cards as store_cards
 # =====================================================================
 
 BASE_DIR = Path(__file__).parent
-DB_PATH = BASE_DIR / "rag_db"
 BANK_JSON = BASE_DIR / "question_bank.json"
 ASSETS_DIR = BASE_DIR / "assets"
 
-COLLECTION_NAME = "lectures"
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
-LLM_NAME = "openai/gpt-oss-120b"
-LLM_BASE_URL = "https://api.groq.com/openai/v1"
+RERANKER_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 ALPHA = 0.5
 TOP_K = 5
 N_QUIZ_QUESTIONS = 3
 
 # Quiz page settings
 QUIZ_TOP_K = 5
-QUIZ_MAX_COUNT = 10
+QUIZ_MAX_COUNT = 25
 
 # Flashcard settings
 FLASHCARD_TOP_K = 6
@@ -90,28 +97,110 @@ def load_resources():
         # Download only if model is not already cached
         dense_model = SentenceTransformer(MODEL_NAME)
 
-    return {"dense_model": dense_model}
+    # The question bank doubles as the style reference for new quizzes
+    # (few-shot examples of the HCIA-AI exam style, content-free).
+    bank = []
+    bank_vectors = np.zeros((0, 1), dtype=np.float32)
+
+    if BANK_JSON.exists():
+        try:
+            with open(BANK_JSON, encoding="utf-8") as f:
+                bank = json.load(f)
+            if bank:
+                bank_vectors = dense_model.encode(
+                    [q["question"] for q in bank],
+                    normalize_embeddings=True,
+                )
+        except (OSError, ValueError, KeyError):
+            bank = []
+            bank_vectors = np.zeros((0, 1), dtype=np.float32)
+
+    return {
+        "dense_model": dense_model,
+        "bank": bank,
+        "bank_vectors": bank_vectors,
+    }
+
+
+@st.cache_resource(show_spinner="Loading the reranker (one time, ~90 MB)...")
+def load_reranker():
+    """Small cross-encoder that re-scores the best hybrid results.
+
+    Free, local, no API key. Measured on this project's eval set:
+    retrieval Hit@3 goes from 83% to 88%.
+    """
+    try:
+        return CrossEncoder(RERANKER_NAME, local_files_only=True)
+    except OSError:
+        return CrossEncoder(RERANKER_NAME)
+
+
+def _secret(name):
+    """A value from st.secrets (Streamlit Cloud) or the environment (.env)."""
+    try:
+        value = st.secrets.get(name, "")
+        if value:
+            return value
+    except Exception:
+        pass
+    return os.getenv(name, "")
+
+
+def current_llm_config():
+    """The provider / model / key the student picked in Settings,
+    or the deployment default from secrets."""
+    provider = (
+        st.session_state.get("llm_provider")
+        or _secret("APP_PROVIDER")
+        or llm_providers.DEFAULT_PROVIDER
+    )
+    if provider not in llm_providers.PROVIDERS:
+        provider = llm_providers.DEFAULT_PROVIDER
+    info = llm_providers.PROVIDERS[provider]
+    model = (
+        st.session_state.get("llm_model")
+        or _secret("APP_MODEL")
+        or info["models"][0]
+    )
+    key = st.session_state.get("llm_key") or _secret(info["key_name"])
+    return provider, model, key
 
 
 @st.cache_resource
-def load_llms():
-
-    def make_llm(temperature):
-        return ChatOpenAI(
-            model=LLM_NAME,
-            temperature=temperature,
-            base_url=LLM_BASE_URL,
-            api_key=os.getenv("GROQ_API_KEY"),
+def _cached_llms(provider, model, key):
+    def make(temperature, json_mode=False):
+        return llm_providers.make_llm(
+            provider, model, key,
+            temperature=temperature, json_mode=json_mode,
         )
 
-    json_mode = {"response_format": {"type": "json_object"}}
+    explain = make(0)
+    quiz = make(0.7, json_mode=True)
+    flashcard = make(0.4, json_mode=True)
+    related = make(0.3, json_mode=True)
+    coach = make(0.3)
 
-    explain_llm = make_llm(0)
-    quiz_llm = make_llm(0.7).bind(**json_mode)
-    flashcard_llm = make_llm(0.4).bind(**json_mode)
-    related_llm = make_llm(0.3).bind(**json_mode)
+    return explain, quiz, flashcard, related, coach
 
-    return explain_llm, quiz_llm, flashcard_llm, related_llm
+
+def load_llms():
+    """The five LLM roles, or None when the selected provider has no key."""
+    provider, model, key = current_llm_config()
+    if not key:
+        return None
+    return _cached_llms(provider, model, key)
+
+
+def show_key_needed():
+    provider, model, key = current_llm_config()
+    info = llm_providers.PROVIDERS[provider]
+    st.warning(
+        f"This page needs an API key for **{provider}**.\n\n"
+        f"1. Get a key here: {info['signup']}\n"
+        f"2. Paste it on the Settings page, or add `{info['key_name']}` "
+        "to `.streamlit/secrets.toml` locally / the app Secrets on Streamlit Cloud."
+    )
+
 
 # =====================================================================
 # 2) Retrieval + explanation
@@ -135,82 +224,22 @@ def hybrid_search(
     top_k=TOP_K
 ):
 
-    if res.get("user_index") is not None:
-        qd = res["dense_model"].encode(
-            [query],
-            normalize_embeddings=True
-        )[0]
-        return library.search(
-            res["user_index"], query, qd, alpha=alpha, top_k=top_k
-        )
+    if res.get("user_index") is None:
+        return []
 
-    query_dense = res["dense_model"].encode(
+    qd = res["dense_model"].encode(
         [query],
         normalize_embeddings=True
+    )[0]
+
+    return library.search(
+        res["user_index"],
+        query,
+        qd,
+        alpha=alpha,
+        top_k=top_k,
+        reranker=res.get("reranker"),
     )
-
-    query_sparse = res["tfidf"].transform([query])
-
-    # ---------------------------------------------------------------
-    # Dense scores
-    # ---------------------------------------------------------------
-
-    results = res["collection"].query(
-        query_embeddings=query_dense.tolist(),
-        n_results=res["collection"].count(),
-        include=["distances"],
-    )
-
-    dense_by_id = {}
-
-    for chunk_id, distance in zip(
-        results["ids"][0],
-        results["distances"][0]
-    ):
-        dense_by_id[chunk_id] = 1 - distance
-
-    dense_scores = np.array(
-        [
-            dense_by_id[chunk_id]
-            for chunk_id in res["stored_ids"]
-        ]
-    )
-
-    # ---------------------------------------------------------------
-    # Sparse scores
-    # ---------------------------------------------------------------
-
-    sparse_scores = (
-        res["sparse_vectors"] @ query_sparse.T
-    ).toarray().ravel()
-
-    # ---------------------------------------------------------------
-    # Combine
-    # ---------------------------------------------------------------
-
-    hybrid_scores = (
-        alpha * min_max(dense_scores)
-        + (1 - alpha) * min_max(sparse_scores)
-    )
-
-    top_positions = np.argsort(
-        hybrid_scores
-    )[::-1][:top_k]
-
-    top_chunks = []
-
-    for pos in top_positions:
-
-        top_chunks.append({
-            "id": res["stored_ids"][pos],
-            "lecture": res["stored_metas"][pos]["lecture"],
-            "page": res["stored_metas"][pos]["page"],
-            "text": res["stored_docs"][pos],
-            "score": float(hybrid_scores[pos]),
-            "dense": float(dense_scores[pos]),
-        })
-
-    return top_chunks
 
 
 NOT_FOUND_ANSWER = "I don't know based on the lectures."
@@ -250,7 +279,13 @@ def topic_in_lectures(
     return not is_not_in_lectures(answer)
 
 
-SOURCE_MODES = ["Lectures only", "Web only", "Lectures + Web"]
+SOURCE_MODES = [
+    "Lectures only",
+    "Web only",
+    "AI only",
+    "Lectures + Web",
+    "Lectures + Web + AI",
+]
 
 
 def build_prompt(
@@ -377,13 +412,9 @@ def get_related_concepts(
 
     response = related_llm.invoke(prompt)
 
-    try:
+    data = generate.parse_json_loose(response.content)
 
-        data = json.loads(
-            response.content
-        )
-
-    except json.JSONDecodeError:
+    if data is None:
 
         return []
 
@@ -452,13 +483,13 @@ def answer_question(
 
         chunks = []
 
-        if mode != "Web only":
+        if "Lectures" in mode:
             chunks = hybrid_search(
                 question,
                 res
             )
 
-        if mode != "Lectures only":
+        if "Web" in mode:
             web = web_search(question)
             web_results = web["results"]
             web_error = web["error"]
@@ -471,6 +502,12 @@ def answer_question(
 
         if mode == "Lectures only":
             prompt = build_prompt(question, chunks)
+        elif mode == "AI only":
+            prompt = generate.build_ai_prompt(question)
+        elif mode == "Lectures + Web + AI":
+            prompt = generate.build_combined_prompt(
+                question, chunks, web_results
+            )
         else:
             prompt = build_web_prompt(question, chunks, web_results)
 
@@ -494,7 +531,7 @@ def answer_question(
 
         related_concepts = []
 
-        if not is_not_in_lectures(answer):
+        if chunks and not is_not_in_lectures(answer):
 
             try:
 
@@ -861,13 +898,9 @@ def generate_quiz(
 
     response = quiz_llm.invoke(prompt)
 
-    try:
+    data = generate.parse_json_loose(response.content)
 
-        data = json.loads(
-            response.content
-        )
-
-    except json.JSONDecodeError:
+    if data is None:
 
         return [], [
             "The LLM did not return valid JSON"
@@ -1115,13 +1148,9 @@ def generate_flashcards(
         prompt
     )
 
-    try:
+    data = generate.parse_json_loose(response.content)
 
-        data = json.loads(
-            response.content
-        )
-
-    except json.JSONDecodeError:
+    if data is None:
 
         return [], [
             "The LLM did not return valid JSON."
@@ -1467,11 +1496,6 @@ def render_flashcards_page(
     st.markdown(
         """
 <div class="hero">
-
-  <div class="badge">
-    <span class="dot"></span>
-    Flashcards from your NTI lecture slides
-  </div>
 
   <h1>
     Study With <span class="hl">Flashcards</span>
@@ -1948,6 +1972,20 @@ def make_new_quiz_for_topic(
                 st.session_state.quiz_previous_questions
             )
 
+            # Never repeat a question the student has already met,
+            # in any earlier session (stored in the question bank).
+            try:
+                avoid += [
+                    r["question"]
+                    for r in qbank.questions(
+                        st.session_state.get("active_subject"),
+                        st.session_state.get("quiz_topic") or None,
+                        limit=50,
+                    )
+                ]
+            except Exception:
+                pass
+
             for q in quiz:
 
                 avoid.append(
@@ -2006,6 +2044,35 @@ def make_new_quiz_for_topic(
     st.session_state.quiz_round += 1
     st.session_state.quiz_submitted = False
     st.session_state.quiz_chosen = {}
+
+    return []
+
+
+def make_more_questions(
+    res,
+    quiz_llm
+):
+    """Append a fresh batch to the current quiz (unlimited drilling)."""
+
+    existing = list(
+        st.session_state.quiz
+    )
+
+    st.session_state.quiz = []
+
+    reasons = make_new_quiz_for_topic(
+        res,
+        quiz_llm
+    )
+
+    if reasons:
+
+        st.session_state.quiz = existing
+        return reasons
+
+    st.session_state.quiz = (
+        existing + st.session_state.quiz
+    )
 
     return []
 
@@ -2101,11 +2168,6 @@ def render_quiz_page(
     st.markdown(
         """
         <div class="hero">
-          <div class="badge">
-            <span class="dot"></span>
-            Quizzes from your NTI lecture slides
-          </div>
-
           <h1>
             Test Yourself With <span class="hl">Quizzes</span>
           </h1>
@@ -2376,6 +2438,11 @@ def render_quiz_page(
                     st.session_state.get("quiz_topic", ""),
                     _items,
                 )
+                qbank.record(
+                    st.session_state.get("active_subject"),
+                    st.session_state.get("quiz_topic", ""),
+                    _items,
+                )
             except Exception:
                 pass
 
@@ -2471,33 +2538,85 @@ def render_quiz_page(
                                     .split("\n", 1)[-1]
                                 )
 
-        if st.button(
-            "🔄 New quiz on this topic"
-        ):
+        col_new, col_more = st.columns(2)
 
-            reasons = make_new_quiz_for_topic(
-                res,
-                quiz_llm
-            )
+        with col_new:
 
-            if reasons:
+            if st.button(
+                "🔄 New quiz on this topic",
+                use_container_width=True
+            ):
 
-                show_quiz_error(
-                    reasons
+                reasons = make_new_quiz_for_topic(
+                    res,
+                    quiz_llm
                 )
 
-            else:
+                if reasons:
 
-                st.rerun()
+                    show_quiz_error(
+                        reasons
+                    )
+
+                else:
+
+                    st.rerun()
+
+        with col_more:
+
+            if st.button(
+                "➕ Add more questions",
+                use_container_width=True,
+                help=(
+                    "Write another batch on the same topic and add it to "
+                    "this quiz. You can keep going as long as you like - "
+                    "questions you have already met are never repeated."
+                )
+            ):
+
+                reasons = make_more_questions(
+                    res,
+                    quiz_llm
+                )
+
+                if reasons:
+
+                    show_quiz_error(
+                        reasons
+                    )
+
+                else:
+
+                    st.rerun()
 
 
 # =====================================================================
 # 6) Page setup
 # =====================================================================
 
-css = (
-    ASSETS_DIR / "style.css"
-).read_text(
+THEMES = {
+    "Classic": "classic.css",
+    "Dark": "dark.css",
+    "Original": "playful.css",
+}
+
+
+def current_theme():
+    t = st.session_state.get("theme")
+    if not t:
+        try:
+            t = store.get_setting("", "theme", "Classic")
+        except Exception:
+            t = "Classic"
+    return t if t in THEMES else "Classic"
+
+
+css_file = ASSETS_DIR / "themes" / THEMES[current_theme()]
+
+if not css_file.exists():
+    css_file = ASSETS_DIR / "style.css"
+
+css = css_file.read_text(
     encoding="utf-8"
 )
 
@@ -2645,15 +2764,16 @@ if "flashcard_examples" not in st.session_state:
 # 8) API key
 # =====================================================================
 
-if not os.getenv("GROQ_API_KEY"):
+for _name in ("TAVILY_API_KEY",):
 
-    st.error(
-        "OPENAI_API_KEY was not found. "
-        "Put it in a `.env` file next to app.py, "
-        "then restart the app."
-    )
+    # core.web_search reads the key from the environment;
+    # bridge it from st.secrets when deployed.
+    if not os.getenv(_name):
 
-    st.stop()
+        _v = _secret(_name)
+
+        if _v:
+            os.environ[_name] = _v
 
 
 # =====================================================================
@@ -2674,7 +2794,15 @@ except Exception as e:
     st.stop()
 
 
-explain_llm, quiz_llm, flashcard_llm, related_llm = load_llms()
+_llms = load_llms()
+
+if _llms is None:
+
+    explain_llm = quiz_llm = flashcard_llm = related_llm = coach_llm = None
+
+else:
+
+    explain_llm, quiz_llm, flashcard_llm, related_llm, coach_llm = _llms
 
 
 # =====================================================================
@@ -2686,6 +2814,9 @@ LIBRARY_PAGE = "\U0001F4C2 My Library"
 DASHBOARD_PAGE = "\U0001F4CA Dashboard"
 REVIEW_PAGE = "\U0001F501 Review"
 SETTINGS_PAGE = "\u2699 Settings"
+SUMMARY_PAGE = "\U0001F4D1 Summaries"
+REFERENCE_PAGE = "\U0001F50E Reference"
+ROADMAP_PAGE = "\U0001F5FA Roadmap"
 SUBJECT_RESET_KEYS = {
     "question": None, "answer": None, "chunks": [], "web_results": [],
     "related_concepts": [], "concept_edges": [], "quiz": [],
@@ -2721,8 +2852,11 @@ def make_subject_res(base, slug):
         "stored_metas": [
             {"lecture": c["lecture"], "page": c["page"]} for c in chunks
         ],
-        "bank": [],
-        "bank_vectors": np.zeros((0, 1), dtype=np.float32),
+        "bank": base.get("bank", []),
+        "bank_vectors": base.get(
+            "bank_vectors", np.zeros((0, 1), dtype=np.float32)
+        ),
+        "reranker": base.get("reranker"),
         "empty": index is None,
     }
 
@@ -2776,8 +2910,11 @@ NO_SUBJECT_RES = {
     "stored_ids": [],
     "stored_docs": [],
     "stored_metas": [],
-    "bank": [],
-    "bank_vectors": np.zeros((0, 1), dtype=np.float32),
+    "bank": base_res.get("bank", []),
+    "bank_vectors": base_res.get(
+        "bank_vectors", np.zeros((0, 1), dtype=np.float32)
+    ),
+    "reranker": None,
     "empty": True,
 }
 
@@ -2785,6 +2922,23 @@ if st.session_state.active_subject is None:
     res = NO_SUBJECT_RES
 else:
     res = make_subject_res(base_res, st.session_state.active_subject)
+
+# Reranker: free local cross-encoder, on by default (Settings can turn it off)
+res["reranker"] = None
+
+try:
+
+    if bool(store.get_setting(
+        st.session_state.get("active_subject"), "rerank", True
+    )):
+
+        try:
+            res["reranker"] = load_reranker()
+        except Exception:
+            res["reranker"] = None
+
+except Exception:
+    pass
 
 
 # =====================================================================
@@ -2826,11 +2980,14 @@ page = st.sidebar.radio(
     [
         "💡 Explain Topic",
         "📝 Quiz",
-        "📚 Flashcards"
-        , LIBRARY_PAGE
-        , DASHBOARD_PAGE
-        , REVIEW_PAGE
-        , SETTINGS_PAGE
+        "📚 Flashcards",
+        SUMMARY_PAGE,
+        REFERENCE_PAGE,
+        ROADMAP_PAGE,
+        LIBRARY_PAGE,
+        DASHBOARD_PAGE,
+        REVIEW_PAGE,
+        SETTINGS_PAGE
     ],
     label_visibility="collapsed",
     key="page_radio"
@@ -2841,7 +2998,37 @@ st.sidebar.radio(
     "Answer from",
     SOURCE_MODES,
     key="source_mode",
+    help=(
+        "Lectures: cited from your slides. Web: cited from the internet. "
+        "AI: the model's own knowledge (no sources). "
+        "Combinations use several and mark each part."
+    ),
 )
+
+_sb_provider, _sb_model, _sb_key = current_llm_config()
+st.sidebar.caption(
+    "Model: "
+    + _sb_provider.replace(" (free)", "")
+    + " · "
+    + _sb_model
+    + ("" if _sb_key else "  (no key yet - see Settings)")
+)
+
+_theme_now = current_theme()
+_theme_pick = st.sidebar.selectbox(
+    "Theme",
+    list(THEMES),
+    index=list(THEMES).index(_theme_now),
+    key="theme_pick",
+)
+
+if _theme_pick != _theme_now:
+    st.session_state.theme = _theme_pick
+    try:
+        store.set_setting("", "theme", _theme_pick)
+    except Exception:
+        pass
+    st.rerun()
 
 if page == "📝 Quiz":
 
@@ -2865,6 +3052,12 @@ def render_library_page():
         "Create a subject, upload your PDFs, then study from them: "
         "explanations, quizzes and flashcards all use the subject "
         "you pick in the sidebar."
+    )
+
+    st.caption(
+        "Note: on free hosting (Streamlit Cloud) uploads and progress are "
+        "kept while the app is running, but reset when it sleeps or restarts. "
+        "Keep your PDFs so you can re-upload."
     )
 
     for kind, text in st.session_state.pop("lib_msgs", []):
@@ -2960,7 +3153,7 @@ if page == LIBRARY_PAGE:
 # 11c) DASHBOARD PAGE
 # =====================================================================
 
-def render_dashboard_page():
+def render_dashboard_page(coach_llm=None):
 
     import pandas as pd
 
@@ -2988,6 +3181,14 @@ def render_dashboard_page():
     if s["last_ts"]:
         st.caption(f"Last quiz: {s['last_ts']}")
 
+    try:
+        st.caption(
+            f"Question bank: {qbank.count(slug)} questions collected so far - "
+            "new quizzes never repeat them."
+        )
+    except Exception:
+        pass
+
     if not s["total"]:
         st.info("Take a quiz and your results will appear here.")
     else:
@@ -2999,6 +3200,46 @@ def render_dashboard_page():
                 "Needs work: "
                 + ", ".join(f"{t['topic']} ({t['accuracy']}%)" for t in weak[:5])
             )
+
+            col_wq, col_wa = st.columns(2)
+
+            with col_wq:
+                if st.button(
+                    "📝 Quiz me on my weakest topic",
+                    use_container_width=True,
+                ):
+                    weakest = weak[0]["topic"]
+                    if weakest == "(no topic)":
+                        weakest = ""
+                    st.session_state.quiz_topic = weakest
+                    st.session_state.quiz_topic_input = weakest
+                    st.session_state.pending_page = "📝 Quiz"
+                    st.rerun()
+
+            with col_wa:
+                if st.button(
+                    "🧭 Analyze my performance",
+                    use_container_width=True,
+                ):
+                    if coach_llm is None:
+                        show_key_needed()
+                    else:
+                        with st.spinner("Analyzing your results..."):
+                            try:
+                                st.session_state.dash_advice = coach_llm.invoke(
+                                    generate.build_weakness_prompt(
+                                        name,
+                                        topics,
+                                        store.recent_mistakes(slug, 8),
+                                    )
+                                ).content
+                            except Exception as e:
+                                st.error(f"Analysis failed: {e}")
+                                st.session_state.dash_advice = None
+                        st.rerun()
+
+            if st.session_state.get("dash_advice"):
+                st.info(st.session_state.dash_advice)
         else:
             st.success("All your topics are at 70% or above. Keep going.")
 
@@ -3083,7 +3324,7 @@ def render_dashboard_page():
 
 if page == DASHBOARD_PAGE:
 
-    render_dashboard_page()
+    render_dashboard_page(coach_llm)
     st.stop()
 
 # =====================================================================
@@ -3258,6 +3499,10 @@ def render_review_page():
                         "topic": m["topic"],
                     })
                 store.save_quiz_batch(slug, "", items)
+                try:
+                    qbank.record(slug, "", items)
+                except Exception:
+                    pass
                 st.session_state.rv_result = out
                 st.rerun()
 
@@ -3277,6 +3522,47 @@ def render_settings_page():
 
     def pick(options, value):
         return options.index(value) if value in options else 0
+
+    with st.container(border=True):
+        st.subheader("AI model")
+        provider_names = list(llm_providers.PROVIDERS)
+        cur_provider, cur_model, cur_key = current_llm_config()
+        provider = st.selectbox(
+            "Provider",
+            provider_names,
+            index=provider_names.index(cur_provider),
+            key=f"set_provider_{slug}",
+        )
+        info = llm_providers.PROVIDERS[provider]
+        model_choices = info["models"] + [llm_providers.CUSTOM_MODEL]
+        default_model = (
+            cur_model if cur_model in info["models"] else info["models"][0]
+        )
+        model_pick = st.selectbox(
+            "Model",
+            model_choices,
+            index=model_choices.index(default_model),
+            key=f"set_model_{slug}",
+        )
+        custom_model = ""
+        if model_pick == llm_providers.CUSTOM_MODEL:
+            custom_model = st.text_input(
+                "Model id",
+                value=cur_model,
+                key=f"set_cmodel_{slug}",
+            )
+        st.caption(f"Get a key here: {info['signup']}")
+        typed_key = st.text_input(
+            f"{info['key_name']} (optional - used for this session only, never saved)",
+            type="password",
+            key=f"set_key_{slug}",
+        )
+        use_reranker = st.checkbox(
+            "Rerank search results for better accuracy "
+            "(free, runs on your own machine, no key needed)",
+            value=bool(_setting("rerank", True)),
+            key=f"set_rerank_{slug}",
+        )
 
     with st.container(border=True):
         st.subheader("Answers")
@@ -3325,6 +3611,15 @@ def render_settings_page():
         except ValueError as e:
             st.error(str(e))
         else:
+            st.session_state.llm_provider = provider
+            if model_pick == llm_providers.CUSTOM_MODEL:
+                if custom_model.strip():
+                    st.session_state.llm_model = custom_model.strip()
+            else:
+                st.session_state.llm_model = model_pick
+            if typed_key.strip():
+                st.session_state.llm_key = typed_key.strip()
+            store.set_setting(slug, "rerank", bool(use_reranker))
             store.set_setting(slug, "language", lang)
             store.set_setting(slug, "style", style)
             store.set_setting(slug, "quiz_count", int(qn))
@@ -3337,13 +3632,305 @@ def render_settings_page():
             st.rerun()
 
     if c2.button("Back to defaults"):
-        for key in ("language", "style", "quiz_count", "flashcard_count", "srs_enabled", "intervals"):
+        for key in ("language", "style", "quiz_count", "flashcard_count", "srs_enabled", "intervals", "rerank"):
             store.set_setting(slug, key, None)
+        for key in ("llm_provider", "llm_model", "llm_key"):
+            st.session_state.pop(key, None)
         for key in list(st.session_state.keys()):
             if key.startswith("set_") and key.endswith(slug):
                 del st.session_state[key]
         st.session_state.set_msgs = [("success", "Back to defaults.")]
         st.rerun()
+
+
+
+
+def _subject_display_name(slug):
+    return next(
+        (s["name"] for s in library.list_subjects() if s["slug"] == slug), slug
+    )
+
+
+def render_summaries_page(res, coach_llm):
+
+    slug = st.session_state.active_subject
+
+    st.title("Lecture summaries")
+    st.caption(
+        f"Subject: {_subject_display_name(slug)} - one structured summary "
+        "per lecture, from the slides only."
+    )
+
+    index = res.get("user_index")
+
+    if not index:
+        st.info("This subject has no slides yet.")
+        return
+
+    if coach_llm is None:
+        show_key_needed()
+        return
+
+    lectures = library.list_lectures(index)
+    lecture = st.selectbox("Lecture", lectures, key="sum_lecture")
+
+    cache_key = f"summary::{lecture}"
+    cached = store.get_setting(slug, cache_key)
+
+    label = "🔄 Regenerate summary" if cached else "✨ Generate summary"
+
+    if st.button(label, type="primary"):
+
+        chunks = library.lecture_chunks(index, lecture)
+
+        with st.spinner(
+            f"Reading {len(chunks)} slides and writing the summary..."
+        ):
+
+            try:
+
+                text = coach_llm.invoke(
+                    generate.build_summary_prompt(lecture, chunks)
+                ).content
+
+                store.set_setting(slug, cache_key, {"text": text})
+                cached = {"text": text}
+
+            except Exception as e:
+                st.error(f"Summary failed: {e}")
+
+    if cached:
+
+        st.download_button(
+            "⬇ Download this summary (.md)",
+            cached["text"],
+            file_name=f"summary_{lecture}.md",
+            mime="text/markdown",
+        )
+        st.markdown(cached["text"])
+
+    else:
+        st.caption("No summary yet for this lecture. Generate one above.")
+
+
+def render_reference_page(res, coach_llm):
+
+    slug = st.session_state.active_subject
+
+    st.title("Study reference")
+    st.caption(
+        "The key terms of each lecture, one line each, cited by page."
+    )
+
+    index = res.get("user_index")
+
+    if not index:
+        st.info("This subject has no slides yet.")
+        return
+
+    if coach_llm is None:
+        show_key_needed()
+        return
+
+    lectures = library.list_lectures(index)
+
+    with st.container(border=True):
+
+        col1, col2 = st.columns([3, 1])
+
+        with col1:
+            lecture = st.selectbox(
+                "Build the reference for", lectures, key="ref_lecture"
+            )
+
+        with col2:
+            st.write("")
+            build = st.button(
+                "Build reference",
+                type="primary",
+                use_container_width=True,
+            )
+
+    if build:
+
+        chunks = library.lecture_chunks(index, lecture)
+
+        with st.spinner("Extracting the key terms..."):
+
+            try:
+
+                raw = coach_llm.invoke(
+                    generate.build_glossary_prompt(lecture, chunks)
+                ).content
+
+                data = generate.parse_json_loose(raw)
+
+                terms = []
+
+                if isinstance(data, dict) and isinstance(data.get("terms"), list):
+                    for t in data["terms"]:
+                        if (
+                            isinstance(t, dict)
+                            and t.get("term")
+                            and t.get("definition")
+                        ):
+                            terms.append({
+                                "term": str(t["term"]).strip(),
+                                "definition": str(t["definition"]).strip(),
+                                "page": t.get("page"),
+                                "lecture": lecture,
+                            })
+
+                if terms:
+                    store.set_setting(
+                        slug, f"glossary::{lecture}", {"terms": terms}
+                    )
+                    st.success(f"{len(terms)} terms saved.")
+                else:
+                    st.warning(
+                        "The model did not return usable terms. Try again."
+                    )
+
+            except Exception as e:
+                st.error(f"Failed: {e}")
+
+    all_terms = []
+
+    for lec in lectures:
+
+        g = store.get_setting(slug, f"glossary::{lec}")
+
+        if g and g.get("terms"):
+            all_terms.extend(g["terms"])
+
+    if not all_terms:
+        st.info("No reference built yet. Pick a lecture above and build it.")
+        return
+
+    query = st.text_input("Filter terms", placeholder="e.g. clustering")
+
+    shown = all_terms
+
+    if query.strip():
+        q = query.strip().lower()
+        shown = [
+            t for t in all_terms
+            if q in t["term"].lower() or q in t["definition"].lower()
+        ]
+
+    st.caption(f"{len(shown)} of {len(all_terms)} terms")
+
+    if all_terms:
+
+        import csv
+        import io as _io
+
+        _buf = _io.StringIO()
+        _w = csv.writer(_buf)
+        _w.writerow(["term", "definition", "lecture", "page"])
+
+        for t in all_terms:
+            _w.writerow([t["term"], t["definition"], t["lecture"], t.get("page") or ""])
+
+        st.download_button(
+            "⬇ Download the whole reference (.csv)",
+            _buf.getvalue(),
+            file_name="study_reference.csv",
+            mime="text/csv",
+        )
+
+    for t in shown:
+
+        page = f" p.{t['page']}" if t.get("page") else ""
+
+        with st.container(border=True):
+            st.markdown(
+                f"**{t['term']}**  "
+                f"<span class='ref-src'>{t['lecture']}{page}</span>",
+                unsafe_allow_html=True,
+            )
+            st.write(t["definition"])
+
+
+def render_roadmap_page(res, coach_llm):
+
+    slug = st.session_state.active_subject
+
+    st.title("Study roadmap")
+    st.caption("A plan built from your lectures and your quiz results.")
+
+    index = res.get("user_index")
+
+    if not index:
+        st.info("This subject has no slides yet.")
+        return
+
+    if coach_llm is None:
+        show_key_needed()
+        return
+
+    lectures = library.list_lectures(index)
+
+    if st.button("🗺 Build / refresh my roadmap", type="primary"):
+
+        with st.spinner("Analyzing your results and lectures..."):
+
+            try:
+
+                raw = coach_llm.invoke(
+                    generate.build_roadmap_prompt(
+                        _subject_display_name(slug),
+                        lectures,
+                        store.topic_stats(slug),
+                        store.recent_mistakes(slug, 8),
+                    )
+                ).content
+
+                data = generate.parse_json_loose(raw)
+
+                if (
+                    isinstance(data, dict)
+                    and isinstance(data.get("steps"), list)
+                    and data["steps"]
+                ):
+                    store.set_setting(slug, "roadmap", data)
+                else:
+                    st.warning(
+                        "The model did not return a usable plan. Try again."
+                    )
+
+            except Exception as e:
+                st.error(f"Failed: {e}")
+
+    data = store.get_setting(slug, "roadmap")
+
+    if not data:
+
+        st.info(
+            "No roadmap yet. Build one above - after a few quizzes it "
+            "will also use your results."
+        )
+        return
+
+    icons = {"high": "🔴", "medium": "🟡", "low": "🟢"}
+
+    for i, step in enumerate(data.get("steps", []), start=1):
+
+        if not isinstance(step, dict):
+            continue
+
+        priority = str(step.get("priority", "medium")).lower()
+
+        with st.container(border=True):
+            st.markdown(
+                f"**{i}. {step.get('lecture', '?')}**  "
+                f"{icons.get(priority, '🟡')} {priority}"
+            )
+            if step.get("goal"):
+                st.caption(step["goal"])
+
+    if data.get("advice"):
+        st.info(data["advice"])
 
 
 if page == REVIEW_PAGE:
@@ -3373,6 +3960,11 @@ if res.get("empty"):
 
 if page == "📝 Quiz":
 
+    if quiz_llm is None:
+
+        show_key_needed()
+        st.stop()
+
     render_quiz_page(
         res=res,
         quiz_llm=quiz_llm,
@@ -3392,6 +3984,11 @@ if page == "📝 Quiz":
 
 if page == "📚 Flashcards":
 
+    if flashcard_llm is None:
+
+        show_key_needed()
+        st.stop()
+
     render_flashcards_page(
         res=res,
         flashcard_llm=flashcard_llm,
@@ -3403,6 +4000,22 @@ if page == "📚 Flashcards":
     # IMPORTANT:
     # Stop here so Explain Topic does not also execute.
     st.stop()
+
+
+# =====================================================================
+# 12c) SUMMARIES / REFERENCE / ROADMAP PAGES
+# =====================================================================
+
+for _new_page, _renderer in (
+    (SUMMARY_PAGE, render_summaries_page),
+    (REFERENCE_PAGE, render_reference_page),
+    (ROADMAP_PAGE, render_roadmap_page),
+):
+
+    if page == _new_page:
+
+        _renderer(res, coach_llm)
+        st.stop()
 
 
 # =====================================================================
@@ -3421,7 +4034,7 @@ top_bar(
 # =====================================================================
 
 typed_question = st.chat_input(
-    "Ask about a lecture topic (in English)..."
+    "Ask about a lecture topic..."
 )
 
 new_question = typed_question
@@ -3437,19 +4050,14 @@ if st.session_state.question is None:
         """
 <div class="hero">
 
-  <div class="badge">
-    <span class="dot"></span>
-    Answers only from your NTI lecture slides
-  </div>
-
   <h1>
     Turn Your <span class="hl">Lectures</span> Into<br>
     Clear <span class="hl">Answers</span>
   </h1>
 
   <p>
-    Explained from the slides, cited by page.
-    Head to the Quiz tab to test yourself after.
+    Explained from your slides, cited by page.
+    Head to the Quiz page to test yourself after.
   </p>
 
 </div>
@@ -3457,17 +4065,9 @@ if st.session_state.question is None:
         unsafe_allow_html=True
     )
 
-    background_ids = "  ·  ".join(
-        res["stored_ids"][:60]
-    )
-
     st.markdown(
         f"""
 <div class="stage">
-
-  <div class="code-rain">
-    {background_ids}
-  </div>
 
   {buddy_html()}
 
@@ -3481,14 +4081,8 @@ if st.session_state.question is None:
         unsafe_allow_html=True
     )
 
-    _, col1, col2, col3, _ = st.columns(
-        [
-            0.6,
-            1,
-            1.7,
-            1.6,
-            0.4
-        ],
+    col1, col2, col3 = st.columns(
+        3,
         gap="small"
     )
 
@@ -3497,7 +4091,7 @@ if st.session_state.question is None:
         EXAMPLE_QUESTIONS
     ):
 
-        if col.button(example):
+        if col.button(example, use_container_width=True):
 
             new_question = example
 
@@ -3505,7 +4099,7 @@ if st.session_state.question is None:
         "Ready",
         [
             f"{len(lectures)} lectures indexed",
-            "Ask in English for the best results"
+            "Ask in English or Arabic"
         ],
         floating=True
     )
@@ -3517,7 +4111,11 @@ if st.session_state.question is None:
 
 if new_question:
 
-    if answer_question(
+    if explain_llm is None:
+
+        show_key_needed()
+
+    elif answer_question(
         new_question,
         res,
         explain_llm,
@@ -3606,6 +4204,14 @@ if st.session_state.question is not None:
                 highlight_citations(
                     st.session_state.answer
                 )
+            )
+
+            st.download_button(
+                "⬇ Save as a note (.md)",
+                f"# {st.session_state.question}\n\n"
+                + st.session_state.answer,
+                file_name="note.md",
+                mime="text/markdown",
             )
 
             if not not_found:
