@@ -1564,7 +1564,7 @@ def show_flashcard():
             "Previous",
                 icon=":material/arrow_back:",
             disabled=(index == 0),
-            use_container_width=True
+            width="stretch"
         ):
 
             st.session_state.flashcard_index -= 1
@@ -1575,7 +1575,7 @@ def show_flashcard():
         if st.button(
             "Shuffle",
                 icon=":material/shuffle:",
-            use_container_width=True
+            width="stretch"
         ):
 
             import random
@@ -1593,7 +1593,7 @@ def show_flashcard():
             "Next",
                 icon=":material/arrow_forward:",
             disabled=(index == len(cards) - 1),
-            use_container_width=True
+            width="stretch"
         ):
 
             st.session_state.flashcard_index += 1
@@ -1713,7 +1713,7 @@ def render_flashcards_page(
         "Generate flashcards",
             icon=":material/style:",
         type="primary",
-        use_container_width=True
+        width="stretch"
     ):
 
         if not topic.strip():
@@ -1792,7 +1792,7 @@ def render_flashcards_page(
             if st.button(
                 "Clear cards",
             icon=":material/delete:",
-                use_container_width=True
+                width="stretch"
             ):
 
                 st.session_state.flashcards = []
@@ -2019,7 +2019,7 @@ score {c['score']:.2f}
         else:
             with st.container(border=True):
                 st.markdown(f"**{vs['label']}**")
-                st.image(str(_png), use_container_width=True)
+                st.image(str(_png), width="stretch")
                 if st.button("Close slide preview", key="close_view_slide"):
                     st.session_state.view_slide = None
                     st.rerun()
@@ -2409,7 +2409,7 @@ def render_quiz_page(
         "Generate quiz",
             icon=":material/quiz:",
         type="primary",
-        use_container_width=True
+        width="stretch"
     ):
 
         if not topic.strip():
@@ -2501,7 +2501,7 @@ def render_quiz_page(
         if st.button(
             "Clear quiz",
             icon=":material/delete:",
-            use_container_width=True
+            width="stretch"
         ):
 
             st.session_state.quiz = []
@@ -2740,7 +2740,7 @@ def render_quiz_page(
             if st.button(
                 "New quiz on this topic",
                 icon=":material/refresh:",
-                use_container_width=True
+                width="stretch"
             ):
 
                 reasons = make_new_quiz_for_topic(
@@ -2763,7 +2763,7 @@ def render_quiz_page(
             if st.button(
                 "Add more questions",
                 icon=":material/add:",
-                use_container_width=True,
+                width="stretch",
                 help=(
                     "Write another batch on the same topic and add it to "
                     "this quiz. You can keep going as long as you like - "
@@ -3298,7 +3298,7 @@ for _nav_page in NAV_PAGES:
         _nav_page,
         icon=NAV_ICONS[_nav_page],
         key=f"nav_{_nav_page}",
-        use_container_width=True,
+        width="stretch",
         type=(
             "primary"
             if st.session_state.page_radio == _nav_page
@@ -3425,7 +3425,7 @@ if page == "Explain Topic":
     if st.sidebar.button(
         "New chat",
         icon=":material/add:",
-        use_container_width=True,
+        width="stretch",
     ):
         st.session_state.conv_turns = []
         st.session_state.conv_id = None
@@ -3478,7 +3478,7 @@ if page == "Explain Topic":
         if st.sidebar.button(
             "Delete this chat",
             icon=":material/delete:",
-            use_container_width=True,
+            width="stretch",
         ):
             chat_store.delete_conversation(
                 _conv_slug, st.session_state.conv_id
@@ -3508,7 +3508,7 @@ if page == "Explain Topic":
             file_name=f"chat-{_subject_label.replace(' ', '-')}.md",
             mime="text/markdown",
             icon=":material/download:",
-            use_container_width=True,
+            width="stretch",
         )
 
 
@@ -3526,6 +3526,19 @@ if page == "Quiz":
 # =====================================================================
 # 11b) MY LIBRARY PAGE
 # =====================================================================
+
+def render_empty_state(icon, title, text):
+    """One calm empty state used across the app (see .empty-state in base.css)."""
+    st.markdown(
+        f'<div class="empty-state">'
+        f'<div class="empty-icon"><span class="material-symbols-rounded"'
+        f' style="font-size:30px">{icon}</span></div>'
+        f'<div class="empty-title">{html.escape(title)}</div>'
+        f'<div class="empty-text">{html.escape(text)}</div>'
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
 
 def render_library_page():
 
@@ -3730,7 +3743,7 @@ def render_dashboard_page(coach_llm=None):
                 if st.button(
                     "Quiz me on my weakest topic",
                 icon=":material/quiz:",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     weakest = weak[0]["topic"]
                     if weakest == "(no topic)":
@@ -3744,7 +3757,7 @@ def render_dashboard_page(coach_llm=None):
                 if st.button(
                     "Analyze my performance",
                 icon=":material/analytics:",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     if coach_llm is None:
                         show_key_needed()
@@ -4238,21 +4251,6 @@ def render_settings_page():
 
 
 
-def render_empty_state(icon, title, text):
-    """One calm empty state used across the app (see .empty-state in base.css)."""
-    st.markdown(
-        f'<div class="empty-state">'
-        f'<div class="empty-icon"><span class="material-symbols-rounded"'
-        f' style="font-size:30px">{icon}</span></div>'
-        f'<div class="empty-title">{html.escape(title)}</div>'
-        f'<div class="empty-text">{html.escape(text)}</div>'
-        f"</div>",
-        unsafe_allow_html=True,
-    )
-
-
-
-
 def _exam_history(slug):
     hist = store.get_setting(slug, "exam_history", []) or []
     if hist:
@@ -4350,7 +4348,7 @@ def render_exam_page(res, coach_llm):
             minutes = c3.number_input("Minutes", 5, 180, 20)
             if st.button(
                 "Generate exam", type="primary",
-                icon=":material/fact_check:", use_container_width=True,
+                icon=":material/fact_check:", width="stretch",
             ):
                 if not picked:
                     st.error("Pick at least one lecture.")
@@ -4527,7 +4525,7 @@ def render_planner_page(res, coach_llm=None):
         c2.write("")
         if c2.button(
             "Build my plan", type="primary",
-            icon=":material/calendar_month:", use_container_width=True,
+            icon=":material/calendar_month:", width="stretch",
         ):
             if not exam_day:
                 st.error("Pick the exam date first.")
@@ -4686,7 +4684,7 @@ def render_reference_page(res, coach_llm):
             build = st.button(
                 "Build reference",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
             )
 
     if build:
@@ -4764,7 +4762,7 @@ def render_reference_page(res, coach_llm):
             f_build = st.button(
                 "Build formula sheet",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 icon=":material/functions:",
                 key="fs_build",
             )
@@ -4875,7 +4873,7 @@ def render_reference_page(res, coach_llm):
             m_build = st.button(
                 "Build mind map",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 icon=":material/account_tree:",
                 key="mm_build",
             )
@@ -5225,7 +5223,7 @@ if st.session_state.question is None:
         EXAMPLE_QUESTIONS
     ):
 
-        if col.button(example, use_container_width=True):
+        if col.button(example, width="stretch"):
 
             new_question = example
 
@@ -5407,7 +5405,7 @@ if st.session_state.question is not None:
                         f"{concept}",
                     icon=":material/chevron_right:",
                         key=f"concept_{concept}",
-                        use_container_width=True
+                        width="stretch"
                     ):
 
                         if answer_question(
@@ -5433,7 +5431,7 @@ if st.session_state.question is not None:
                 if st.button(
                     "Quiz me on this",
                     icon=":material/quiz:",
-                    use_container_width=True
+                    width="stretch"
                 ):
 
                     st.session_state.quiz_topic = (
@@ -5463,7 +5461,7 @@ if st.session_state.question is not None:
                 if st.button(
                     "Flashcards on this",
                     icon=":material/style:",
-                    use_container_width=True
+                    width="stretch"
                 ):
 
                     st.session_state.flashcard_topic = (
@@ -5536,7 +5534,7 @@ if st.session_state.question is not None:
 
             st.graphviz_chart(
                 dot,
-                use_container_width=True
+                width="stretch"
             )
 
             if st.button(
