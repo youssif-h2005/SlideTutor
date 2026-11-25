@@ -128,6 +128,8 @@ How to answer:
 2. Structure the answer in EXACTLY these parts, in this order, each with a
    bold heading:
    - **From your slides**: what the lecture slides say, cited by page.
+     Cite slides exactly with the lecture names and page numbers shown in
+     the SLIDES above, and never cite a slide that was not provided.
      Include this part only when chunks were provided above; if there are
      none, start directly with the web part.
    - **From the web**: the answer from the web results, cited like

@@ -29,7 +29,7 @@ def test_combined_prompt_always_three_sections():
             "what is pattern recognition", CHUNKS, web)
         assert "From your slides" in p
         assert "From the web" in p
-        assert "Beyond the slides" in p
+        assert "From AI knowledge" in p
 
 
 def test_combined_prompt_marks_web_unavailable():
@@ -63,9 +63,66 @@ def test_web_prompt_two_labeled_parts():
     assert "example.com" in p
 
 
+
+    print(f"{len(fns)} tests passed")
+
+
+def test_combined_prompt_ai_section_has_depth_rules():
+    p = generate.build_combined_prompt("q", CHUNKS, WEB)
+    assert "From AI knowledge" in p
+    assert "4-8 lines" in p
+    assert "example" in p
+
+
+def test_ai_prompt_full_explanation_structure():
+    p = generate.build_ai_prompt("what is overfitting")
+    assert "definition" in p and "intuition" in p and "example" in p
+    assert "200-400 words" in p
+
+
+def test_fix_math_collapses_duplicated_letter():
+    assert generate.fix_math("a $d$d-dimensional space") == \
+        "a $d$-dimensional space"
+    assert generate.fix_math("a d $d$-dimensional space") == \
+        "a $d$-dimensional space"
+
+
+def test_fix_math_keeps_real_math():
+    assert generate.fix_math("formula $x$x^2 = 5") == "formula $x$x^2 = 5"
+    assert generate.fix_math("no math here") == "no math here"
+
+
+def test_verify_citations_keeps_correct():
+    ans = "The system has four stages [AI Introduction p.27]."
+    cleaned, dropped = generate.verify_citations(ans, [
+        {"lecture": "AI Introduction", "page": 27, "text": "x"}])
+    assert cleaned == ans and dropped == []
+
+
+def test_verify_citations_keeps_short_lecture_name():
+    ans = "The definition [L 1 p.4] says so."
+    cleaned, dropped = generate.verify_citations(ans, [
+        {"lecture": "AI Introduction", "page": 4, "text": "x"}])
+    assert cleaned == ans and dropped == []
+
+
+def test_verify_citations_drops_invented_page():
+    ans = "Claim [AI Introduction p.99] and ok claim [AI Introduction p.5]."
+    cleaned, dropped = generate.verify_citations(ans, [
+        {"lecture": "AI Introduction", "page": 5, "text": "x"}])
+    assert dropped == ["AI Introduction p.99"]
+    assert "[AI Introduction p.99]" not in cleaned
+    assert "[AI Introduction p.5]" in cleaned
+
+
+def test_verify_citations_no_chunks():
+    ans = "Claim [AI Introduction p.5]."
+    cleaned, dropped = generate.verify_citations(ans, [])
+    assert cleaned == ans and dropped == []
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
         fn()
         print(f"PASS {fn.__name__}")
-    print(f"{len(fns)} tests passed")

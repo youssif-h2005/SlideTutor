@@ -189,10 +189,15 @@ Answer the question from your own knowledge.
 How to answer:
 1. Start with exactly this italic line, then a blank line:
    *From the AI's general knowledge, not your slides.*
-2. Write like a tutor in a chat: go straight to the explanation, short
-   paragraphs or bullets, usually 120-300 words.
-3. Write formulas in LaTeX: $...$ for inline math, $$...$$ for display math.
-4. No opening or closing filler: no "Sure", no "I hope this helps",
+2. Give a real, complete explanation, in this order:
+   - the definition in your own words,
+   - the intuition: why it works or why it matters,
+   - one simple concrete example, with numbers or a tiny case,
+   - how it works at a high level and where it is used in practice.
+3. Write like a tutor in a chat: short paragraphs or bullets, usually
+   200-400 words.
+4. Write formulas in LaTeX: $...$ for inline math, $$...$$ for display math.
+5. No opening or closing filler: no "Sure", no "I hope this helps",
    no summary of what you just said, no offers of further help.
 
 Question: {query}
@@ -218,7 +223,9 @@ You have LECTURE SLIDES, WEB RESULTS, and your own knowledge.
 
 How to answer:
 1. The lecture slides are the student's course and the exam source. The answer
-   is built on them, cited like [K-means p.12].
+   is built on them, cited like [K-means p.12]. Cite slides EXACTLY with the
+   lecture names and page numbers shown in the LECTURE SLIDES below, and
+   never cite a slide that was not provided.
 2. Structure the answer in EXACTLY these three parts, in this order, each
    with a bold heading. NEVER skip or merge a part:
    - **From your slides**: what the lecture slides say about the question,
@@ -228,8 +235,12 @@ How to answer:
      cited like [Web: wikipedia.org]. If the WEB RESULTS below say
      "(unavailable - no web results were provided)", write exactly one line
      under this heading: web search is unavailable right now.
-   - **Beyond the slides**: 1-2 short sentences of general background from
-     your own knowledge. Always include this part.
+   - **From AI knowledge**: your own explanation as a tutor, clearly
+     separate from the slides and the web. Give the definition in your own
+     words, the intuition behind it, one simple concrete example, and where
+     it is used in practice. Write 4-8 lines here, similar in depth to the
+     other two parts. Always include this part, and never add citations in
+     it.
 3. Never write bracketed source tags like [AI knowledge] or [AI] in the answer
    text. The part headings are enough.
 4. Never mention the search process, the number of results, or any result you
@@ -317,4 +328,89 @@ SLIDES:
 {_slides_block(chunks)}
 
 JSON:"""
+
+
+
+def verify_citations(answer, chunks):
+    """Drop slide citations that do not match any retrieved chunk.
+
+    The model sometimes invents a [Lecture p.N] reference. A citation is
+    kept when its page exists among the retrieved chunks for a matching
+    lecture (the model often shortens lecture names, so a normalized
+    substring check runs both ways); when no lecture matches, it is kept
+    only if the page exists in ANY retrieved chunk. Unverifiable citations
+    are stripped - the sentence stays, the fake reference goes.
+    Returns (cleaned_answer, dropped_citations).
+    """
+
+    if not answer or not chunks:
+        return answer, []
+
+    def norm(s):
+        return re.sub(r"\s+", " ", str(s).lower()).strip()
+
+    lec_pages = {}
+    for c in chunks:
+        lec_pages.setdefault(
+            norm(c.get("lecture", "")), set()
+        ).add(c.get("page"))
+    all_pages = {p for pages in lec_pages.values() for p in pages}
+
+    def pages_for(cited):
+        c = norm(cited)
+        matched = set()
+        for lec, pages in lec_pages.items():
+            if lec and (lec in c or c in lec):
+                matched |= pages
+        return matched
+
+    dropped = []
+
+    def repl(m):
+        cited, page = m.group(1), int(m.group(2))
+        pages = pages_for(cited)
+        ok = page in pages if pages else page in all_pages
+        if ok:
+            return m.group(0)
+        dropped.append(f"{cited} p.{page}")
+        return ""
+
+    cleaned = re.sub(
+        r"\s*\[([^\[\]]+?) p\.(\d+)\]",
+        repl,
+        answer
+    )
+    return cleaned, dropped
+
+
+def fix_math(md):
+    """Convert \\(...\\) and \\[...\\] LaTeX delimiters to $...$ / $$...$$
+    so Streamlit renders the math instead of printing raw code."""
+    if not md:
+        return md
+    md = re.sub(
+        r"\\\[(.+?)\\\]",
+        lambda m: "\n$$" + m.group(1).strip() + "$$\n",
+        md,
+        flags=re.S,
+    )
+    md = re.sub(
+        r"\\\((.+?)\\\)",
+        lambda m: "$" + m.group(1).strip() + "$",
+        md,
+        flags=re.S,
+    )
+    # ( ... \cmd ... ) with a LaTeX command but no $ delimiters -> $...$
+    md = re.sub(
+        r"\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)",
+        lambda m: "$(" + m.group(1).strip() + ")$",
+        md,
+    )
+    # Duplicated math letter from model or web text: "$d$d-dimensional" or
+    # "d $d$-dimensional" both render as "d d-dimensional". Collapse them to
+    # one math letter. The trailing hyphen requirement keeps real math like
+    # $x$x^2 untouched.
+    md = re.sub(r"\$([A-Za-z])\$\s?\1(?=-)", r"$\1$", md)
+    md = re.sub(r"\b([A-Za-z])\s?\$\1\$(?=-)", r"$\1$", md)
+    return md
 

@@ -350,6 +350,9 @@ The context below contains the lecture slides most relevant to the question.
 How to answer:
 1. Find every sentence in the context related to the question, even if it uses different words.
 2. Explain clearly using only those sentences. Do not add outside knowledge.
+   Cite slides exactly with the lecture names and page numbers shown in the
+   context, like [AI Introduction p.5], and never cite a slide that is not
+   in the context.
 3. Write like a tutor in a chat: go straight to the explanation, short
    paragraphs or bullets, usually 120-300 words. No long dumps.
 4. Write math ONLY inside $...$ (inline) or $$...$$ (display). Never write
@@ -614,6 +617,10 @@ def answer_question(
         try:
 
             answer = clean_answer(explain_llm.invoke(prompt).content)
+            if chunks:
+                answer, _dropped_cites = generate.verify_citations(
+                    answer, chunks
+                )
 
         except Exception as e:
 
@@ -1864,32 +1871,6 @@ def clean_answer(text):
             continue
         break
     return "\n".join(lines).strip()
-
-
-def fix_math(md):
-    """Convert \\(...\\) and \\[...\\] LaTeX delimiters to $...$ / $$...$$
-    so Streamlit renders the math instead of printing raw code."""
-    if not md:
-        return md
-    md = re.sub(
-        r"\\\[(.+?)\\\]",
-        lambda m: "\n$$" + m.group(1).strip() + "$$\n",
-        md,
-        flags=re.S,
-    )
-    md = re.sub(
-        r"\\\((.+?)\\\)",
-        lambda m: "$" + m.group(1).strip() + "$",
-        md,
-        flags=re.S,
-    )
-    # ( ... \cmd ... ) with a LaTeX command but no $ delimiters -> $...$
-    md = re.sub(
-        r"\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)",
-        lambda m: "$(" + m.group(1).strip() + ")$",
-        md,
-    )
-    return md
 
 
 def highlight_citations(answer):
@@ -5346,7 +5327,7 @@ if st.session_state.question is not None:
 
             with st.container(border=True):
                 st.markdown(f"**{_t['q']}**")
-                st.markdown(fix_math(highlight_citations(_t["a"])))
+                st.markdown(generate.generate.fix_math(highlight_citations(_t["a"])))
 
         st.markdown(
             f"""
@@ -5362,7 +5343,7 @@ if st.session_state.question is not None:
         ):
 
             st.markdown(
-                fix_math(
+                generate.fix_math(
                     highlight_citations(
                         st.session_state.answer
                     )
