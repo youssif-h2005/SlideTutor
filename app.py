@@ -23,6 +23,7 @@ Run locally:
 import os
 import re
 import html
+import datetime as dt
 import difflib
 import json
 import time
@@ -41,6 +42,9 @@ from core import cards as store_cards
 from core import chat_store
 from core import bank as qbank
 from core import generate, llm as llm_providers
+from core import seed, backup, slides, planner, mindmap
+from core import exam as exam_mod
+import streamlit.components.v1 as components
 
 
 # =====================================================================
@@ -546,15 +550,43 @@ def answer_question(
                 res
             )
 
+        st.session_state.web_notice = None
+
         if "Web" in mode:
             web = web_search(search_question)
             web_results = web["results"]
             web_error = web["error"]
 
+            if mode == "Lectures + Web + AI":
+                _fallback = "your slides and AI knowledge only"
+            else:
+                _fallback = "your slides only"
+            if web_error:
+                st.session_state.web_notice = (
+                    f"Web search is unavailable ({web_error}). The answer "
+                    f"below uses {_fallback}."
+                )
+            elif not web_results:
+                st.session_state.web_notice = (
+                    "Web search found nothing useful for this question. "
+                    f"The answer below uses {_fallback}."
+                )
+
         t1 = time.time()
 
         if mode == "Web only" and web_error:
+            # No answer is rendered in this mode, so the info banner would
+            # leak into the next answer from another mode: clear it.
+            st.session_state.web_notice = None
             st.error(f"Web search failed: {web_error}")
+            return False
+
+        if mode == "Web only" and not web_results:
+            st.session_state.web_notice = None
+            st.error(
+                "Web search found nothing useful for this question. "
+                "Try rephrasing it or switch the Answer from mode."
+            )
             return False
 
         if mode == "Lectures only":
@@ -573,7 +605,9 @@ def answer_question(
                 "Question:", history_block + "Question:", 1
             )
 
-        _rules = "\n".join(r for r in (style_rule(), language_rule()) if r)
+        _rules = "\n".join(
+            r for r in (style_rule(), length_rule(), language_rule()) if r
+        )
         if _rules:
             prompt = "Rules for the answer:\n" + _rules + "\n\n" + prompt
 
@@ -1981,6 +2015,34 @@ score {c['score']:.2f}
                 slide_text[:500]
             )
 
+            if c.get("source") and st.button(
+                "View slide",
+                key=f"view_slide_{c['id']}",
+                icon=":material/slideshow:",
+            ):
+                st.session_state.view_slide = {
+                    "slug": st.session_state.get("active_subject"),
+                    "source": c["source"],
+                    "page": c["page"],
+                    "label": f"{c['lecture']} - p.{c['page']}",
+                }
+                st.rerun()
+
+    vs = st.session_state.get("view_slide")
+    if vs:
+        try:
+            _png = slides.render_slide(vs["slug"], vs["source"], vs["page"])
+        except slides.SlideError as e:
+            st.warning(str(e))
+            st.session_state.view_slide = None
+        else:
+            with st.container(border=True):
+                st.markdown(f"**{vs['label']}**")
+                st.image(str(_png), use_container_width=True)
+                if st.button("Close slide preview", key="close_view_slide"):
+                    st.session_state.view_slide = None
+                    st.rerun()
+
 
 def question_title(
     number,
@@ -2751,7 +2813,19 @@ def render_quiz_page(
 THEMES = {
     "Classic": "classic.css",
     "Dark": "dark.css",
+    "Slate": "slate.css",
+    "Ocean": "ocean.css",
+    "Forest": "forest.css",
     "Original": "playful.css",
+}
+
+ACCENTS = {
+    "Theme default": None,
+    "Navy": "#1E3A5F",
+    "Teal": "#0F766E",
+    "Royal blue": "#2F5FD0",
+    "Burgundy": "#8C2F39",
+    "Amber": "#9A7B2D",
 }
 
 
@@ -2770,9 +2844,25 @@ css_file = ASSETS_DIR / "themes" / THEMES[current_theme()]
 if not css_file.exists():
     css_file = ASSETS_DIR / "style.css"
 
-css = css_file.read_text(
+base_css_file = ASSETS_DIR / "themes" / "base.css"
+css = ""
+if base_css_file.exists():
+    css += base_css_file.read_text(encoding="utf-8") + "\n"
+css += css_file.read_text(
     encoding="utf-8"
 )
+
+_accent_hex = None
+try:
+    _accent_hex = ACCENTS.get(store.get_setting("", "accent", "Theme default"))
+except Exception:
+    _accent_hex = None
+
+if _accent_hex:
+    css += (
+        f"\n:root {{ --navy: {_accent_hex}; "
+        f"--navy-soft: color-mix(in srgb, {_accent_hex} 12%, var(--surface)); }}"
+    )
 
 st.markdown(
     f"<style>{css}</style>",
@@ -3011,7 +3101,7 @@ SUBJECT_RESET_KEYS = {
     "question": None, "answer": None, "chunks": [], "web_results": [],
     "related_concepts": [], "concept_edges": [], "quiz": [],
     "quiz_chunks": [], "quiz_submitted": False, "quiz_chosen": {},
-    "quiz_previous_questions": [], "flashcards": [],
+    "quiz_previous_questions": [], "flashcards": [], "web_notice": None,
     "flashcard_chunks": [], "flashcard_index": 0,
 }
 
@@ -3054,6 +3144,32 @@ def make_subject_res(base, slug):
 if st.session_state.get("pending_subject") is not None:
     st.session_state.active_subject = st.session_state.pending_subject
     st.session_state.pending_subject = None
+
+# ---------------------------------------------------------------------
+# Auto-index lecture PDFs committed in the repo's data/ folder.
+# Free hosting wipes the disk on restart; data/ is committed, so the
+# materials are always there and get indexed again on boot.
+# Runs once per session.
+# ---------------------------------------------------------------------
+if not st.session_state.get("_seed_synced"):
+    st.session_state._seed_synced = True
+    try:
+        if seed.scan():
+            with st.spinner("Indexing class materials from the repo (first run only)..."):
+                _seed_reports = seed.sync(
+                    lambda texts: res["dense_model"].encode(
+                        texts, normalize_embeddings=True, batch_size=32
+                    )
+                )
+        else:
+            _seed_reports = []
+    except Exception:
+        _seed_reports = []
+    if _seed_reports:
+        st.session_state.seed_msgs = [
+            ("success" if r["kind"] == "ok" else "error", r["text"])
+            for r in _seed_reports
+        ]
 
 _subjects = library.list_subjects()
 _names = {s["slug"]: f"{s['name']} ({s['n_chunks']} slides)" for s in _subjects}
@@ -3166,10 +3282,12 @@ if st.session_state.pending_page is not None:
 NAV_PAGES = [
     "Explain Topic",
     "Quiz",
+    "Exam",
     "Flashcards",
     SUMMARY_PAGE,
     REFERENCE_PAGE,
     ROADMAP_PAGE,
+    "Planner",
     LIBRARY_PAGE,
     DASHBOARD_PAGE,
     REVIEW_PAGE,
@@ -3179,6 +3297,8 @@ NAV_PAGES = [
 NAV_ICONS = {
     "Explain Topic": ":material/lightbulb:",
     "Quiz": ":material/quiz:",
+    "Exam": ":material/fact_check:",
+    "Planner": ":material/calendar_month:",
     "Flashcards": ":material/style:",
     "Summaries": ":material/summarize:",
     "Reference": ":material/menu_book:",
@@ -3294,6 +3414,28 @@ if _theme_pick != _theme_now:
         pass
     st.rerun()
 
+_accent_now = "Theme default"
+try:
+    _accent_now = store.get_setting("", "accent", "Theme default") or "Theme default"
+except Exception:
+    pass
+if _accent_now not in ACCENTS:
+    _accent_now = "Theme default"
+
+_accent_pick = st.sidebar.selectbox(
+    "Accent color",
+    list(ACCENTS),
+    index=list(ACCENTS).index(_accent_now),
+    key="accent_pick",
+)
+
+if _accent_pick != _accent_now:
+    try:
+        store.set_setting("", "accent", _accent_pick)
+    except Exception:
+        pass
+    st.rerun()
+
 if page == "Explain Topic":
 
     st.sidebar.markdown("---")
@@ -3334,6 +3476,9 @@ if page == "Explain Topic":
 
     _convs = chat_store.list_conversations(_conv_slug)
 
+    if not _convs and not st.session_state.get("conv_turns"):
+        st.sidebar.caption("No saved chats yet. Ask a question and it is kept here.")
+
     if _convs:
         _conv_pick_map = {
             f"{c['title']} · {c['updated'][5:10]} · {c['id'][:4]}": c["id"]
@@ -3365,6 +3510,26 @@ if page == "Explain Topic":
             st.session_state.related_concepts = []
             st.rerun()
 
+    if st.session_state.get("conv_turns"):
+        _md_lines = []
+        for _t in st.session_state.conv_turns:
+            _md_lines.append(f"## Q: {_t['q']}")
+            _md_lines.append("")
+            _md_lines.append(_t["a"])
+            _md_lines.append("")
+        _subject_label = next(
+            (s["name"] for s in library.list_subjects() if s["slug"] == _conv_slug),
+            _conv_slug or "chat",
+        )
+        st.sidebar.download_button(
+            "Export chat (.md)",
+            data="\n".join(_md_lines),
+            file_name=f"chat-{_subject_label.replace(' ', '-')}.md",
+            mime="text/markdown",
+            icon=":material/download:",
+            use_container_width=True,
+        )
+
 
 if page == "Quiz":
 
@@ -3391,10 +3556,21 @@ def render_library_page():
     )
 
     st.caption(
-        "Note: on free hosting (Streamlit Cloud) uploads and progress are "
-        "kept while the app is running, but reset when it sleeps or restarts. "
-        "Keep your PDFs so you can re-upload."
+        "Note: on free hosting (Streamlit Cloud) uploads reset when the app "
+        "sleeps or restarts. Two ways to never lose them: put the PDFs in "
+        "the repo's data/ folder (they are indexed again automatically on "
+        "startup), or download a backup from Settings and restore it."
     )
+
+    if seed.scan():
+        st.caption(
+            "Class materials found in the repo's data/ folder: "
+            + ", ".join(sorted(seed.scan()))
+            + ". They are indexed automatically on startup."
+        )
+
+    for kind, text in st.session_state.pop("seed_msgs", []):
+        getattr(st, kind)(text)
 
     for kind, text in st.session_state.pop("lib_msgs", []):
         getattr(st, kind)(text)
@@ -3454,22 +3630,40 @@ def render_library_page():
         st.subheader("Files in this subject")
         files_in = library.list_files(slug)
         if not files_in:
-            st.caption("No files yet.")
+            render_empty_state(
+                "draft",
+                "No files yet",
+                "Upload lecture PDFs above, or commit them in the repo's data/ folder.",
+            )
         for f in files_in:
             c1, c2 = st.columns([5, 1])
             c1.write(f"**{f['source']}**  ({f['kept']} of {f['pages']} pages, added {f['added']})")
             if c2.button("Remove", key=f"lib_rm_{f['source']}"):
                 try:
                     library.remove_file(slug, f["source"])
+                    seed.mark_file_removed(slug, f["source"])
                     st.session_state.lib_msgs = [("success", f"Removed {f['source']}.")]
                 except library.LibraryError as e:
                     st.session_state.lib_msgs = [("error", str(e))]
                 st.rerun()
 
+    with st.expander("Rename this subject"):
+        rename_to = st.text_input(
+            "New name", value=info["name"], key=f"lib_rename_{slug}"
+        )
+        if st.button("Rename", key=f"lib_rename_btn_{slug}"):
+            try:
+                library.rename_subject(slug, rename_to)
+                st.session_state.lib_msgs = [("success", f"Renamed to: {rename_to.strip()}")]
+            except library.LibraryError as e:
+                st.session_state.lib_msgs = [("error", str(e))]
+            st.rerun()
+
     with st.expander("Delete this subject"):
         st.warning("This deletes the subject and all its files. It cannot be undone.")
         sure = st.checkbox("Yes, delete it", key=f"lib_sure_{slug}")
         if st.button("Delete subject", disabled=not sure):
+            seed.mark_subject_removed(info["name"])
             library.delete_subject(slug)
             store.reset_subject(slug)
             st.session_state.pending_subject = BUILTIN_SUBJECT
@@ -3524,6 +3718,18 @@ def render_dashboard_page(coach_llm=None):
         )
     except Exception:
         pass
+
+    _exam_hist = store.get_setting(slug, "exam_history", []) or []
+    if _exam_hist:
+        _last_exam = _exam_hist[-1]
+        st.caption(
+            f"Last exam: {_last_exam['when']} - {_last_exam['score_pct']}%"
+            + (
+                f" - weakest: {_last_exam['weak']}"
+                if _last_exam.get("weak") and _last_exam["weak"] != "none"
+                else ""
+            )
+        )
 
     if not s["total"]:
         st.info("Take a quiz and your results will appear here.")
@@ -3671,6 +3877,7 @@ if page == DASHBOARD_PAGE:
 
 LANGUAGE_CHOICES = ["Same as the question", "English", "Arabic"]
 STYLE_CHOICES = ["Normal", "Simple (like I am a beginner)", "In depth"]
+LENGTH_CHOICES = ["Short", "Normal", "Detailed"]
 
 
 def _setting(key, default):
@@ -3698,6 +3905,15 @@ def style_rule():
         return "Explain very simply for a beginner, with one short everyday example."
     if style == STYLE_CHOICES[2]:
         return "Explain in depth: include every detail, step and formula found in the sources."
+    return ""
+
+
+def length_rule():
+    length = _setting("length", LENGTH_CHOICES[1])
+    if length == "Short":
+        return "Keep the answer short: one tight paragraph or a few bullets, no filler."
+    if length == "Detailed":
+        return "Write a long, complete answer: cover every point the sources support, with structure."
     return ""
 
 
@@ -3924,6 +4140,12 @@ def render_settings_page():
             index=pick(STYLE_CHOICES, _setting("style", STYLE_CHOICES[0])),
             key=f"set_style_{slug}",
         )
+        length = st.selectbox(
+            "Answer length",
+            LENGTH_CHOICES,
+            index=pick(LENGTH_CHOICES, _setting("length", LENGTH_CHOICES[1])),
+            key=f"set_length_{slug}",
+        )
 
     with st.container(border=True):
         st.subheader("Defaults")
@@ -3949,6 +4171,45 @@ def render_settings_page():
             key=f"set_iv_{slug}",
         )
 
+    with st.container(border=True):
+        st.subheader("Backup and restore")
+        st.caption(
+            "One zip file with everything: subjects, PDFs, progress and "
+            "chat history. Download it after uploading new lectures, and "
+            "restore it anytime - for example after the app restarted and "
+            "forgot your uploads."
+        )
+        try:
+            _backup_bytes = backup.export_zip()
+        except backup.BackupError:
+            _backup_bytes = None
+        st.download_button(
+            "Download backup",
+            data=_backup_bytes or b"",
+            file_name=backup.backup_filename(),
+            mime="application/zip",
+            icon=":material/download:",
+            disabled=_backup_bytes is None,
+        )
+        _restore_file = st.file_uploader(
+            "Restore from a backup zip", type="zip", key="set_restore_zip"
+        )
+        if _restore_file and st.button(
+            "Restore backup", icon=":material/upload:"
+        ):
+            try:
+                summary = backup.import_zip(_restore_file.getvalue())
+            except backup.BackupError as e:
+                st.session_state.set_msgs = [("error", str(e))]
+            else:
+                st.session_state.set_msgs = [(
+                    "success",
+                    f"Backup restored: {summary['subjects']} subject(s), "
+                    f"{summary['files']} files.",
+                )]
+            st.session_state._last_subject = None
+            st.rerun()
+
     c1, c2 = st.columns(2)
 
     if c1.button("Save settings", type="primary"):
@@ -3970,6 +4231,7 @@ def render_settings_page():
             store.set_setting(slug, "rerank", bool(use_reranker))
             store.set_setting(slug, "language", lang)
             store.set_setting(slug, "style", style)
+            store.set_setting(slug, "length", length)
             store.set_setting(slug, "quiz_count", int(qn))
             store.set_setting(slug, "flashcard_count", int(fn))
             store.set_setting(slug, "srs_enabled", bool(srs_on))
@@ -3980,7 +4242,7 @@ def render_settings_page():
             st.rerun()
 
     if c2.button("Back to defaults"):
-        for key in ("language", "style", "quiz_count", "flashcard_count", "srs_enabled", "intervals", "rerank"):
+        for key in ("language", "style", "length", "quiz_count", "flashcard_count", "srs_enabled", "intervals", "rerank"):
             store.set_setting(slug, key, None)
         for key in ("llm_provider", "llm_model", "llm_key"):
             st.session_state.pop(key, None)
@@ -3993,6 +4255,350 @@ def render_settings_page():
         st.rerun()
 
 
+
+
+def render_empty_state(icon, title, text):
+    """One calm empty state used across the app (see .empty-state in base.css)."""
+    st.markdown(
+        f'<div class="empty-state">'
+        f'<div class="empty-icon"><span class="material-symbols-rounded"'
+        f' style="font-size:30px">{icon}</span></div>'
+        f'<div class="empty-title">{html.escape(title)}</div>'
+        f'<div class="empty-text">{html.escape(text)}</div>'
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
+
+
+def _exam_history(slug):
+    hist = store.get_setting(slug, "exam_history", []) or []
+    if hist:
+        with st.expander(f"Past exams ({len(hist)})"):
+            for h in reversed(hist[-8:]):
+                st.markdown(
+                    f"**{h['when']}** - **{h['score_pct']}%** "
+                    f"({h['n_mcq']} MCQ, {h['n_short']} short) "
+                    f"- weakest: {h['weak']}"
+                )
+
+
+def render_exam_page(res, coach_llm):
+
+    slug = st.session_state.active_subject
+
+    st.title("Exam mode")
+    st.caption(
+        "A timed mock exam built from your slides. Multiple choice is "
+        "graded exactly by the app; short answers are graded by the AI "
+        "and are always labelled as AI-graded."
+    )
+
+    if res.get("user_index") is None:
+        render_empty_state(
+            "fact_check", "No slides yet",
+            "Upload lecture PDFs in My Library first, then come back.",
+        )
+        return
+
+    lectures = library.list_lectures(res["user_index"])
+    exam = st.session_state.get("exam")
+    result = st.session_state.get("exam_result")
+
+    # ---------------- results view ----------------
+    if result is not None:
+        st.subheader(f"Your score: {result['score_pct']}%")
+        if result.get("late"):
+            st.warning("This exam was submitted after the time limit.")
+        st.caption(
+            f"MCQ: {result['mcq_correct']} of {result['n_mcq']} correct. "
+            + (
+                f"Short answers (AI-graded): {result['short_avg']} average."
+                if result["n_short"] else "No short-answer questions."
+            )
+        )
+
+        if result["weak"]:
+            st.markdown("#### Weak topics to revise")
+            for row in result["weak"][:4]:
+                st.progress(
+                    row["pct"] / 100,
+                    text=f"{row['lecture']}: {row['correct']}/{row['total']} correct",
+                )
+        else:
+            st.success("No weak topics - every lecture scored well.")
+
+        with st.expander("Question review"):
+            for i, q in enumerate(result["review_mcq"]):
+                mark = "Right" if q["ok"] else "Wrong"
+                st.markdown(
+                    f"**Q{i+1} ({q['lecture']}) - {mark}:** {q['question']}"
+                )
+                st.caption(
+                    f"Your answer: {q['chosen'] or '(none)'} - "
+                    f"Correct: {q['correct']}"
+                )
+            for i, q in enumerate(result["review_short"]):
+                st.markdown(
+                    f"**Short {i+1} ({q['lecture']}) - "
+                    f"AI-graded: {q['score'] if q['score'] is not None else 'n/a'}/100**"
+                )
+                st.caption(f"Question: {q['question']}")
+                st.caption(f"Your answer: {q['answer']}")
+                st.caption(f"Model answer: {q['model_answer']}")
+                if q["feedback"]:
+                    st.caption(f"AI feedback: {q['feedback']}")
+
+        if st.button("Build a new exam", type="primary", icon=":material/fact_check:"):
+            st.session_state.exam_result = None
+            st.rerun()
+        return
+
+    # ---------------- setup view ----------------
+    if exam is None:
+        with st.container(border=True):
+            st.subheader("Build your exam")
+            picked = st.multiselect(
+                "Lectures to cover", lectures,
+                default=lectures[: min(3, len(lectures))],
+            )
+            c1, c2, c3 = st.columns(3)
+            n_mcq = c1.number_input("MCQ questions", 1, 15, 6)
+            n_short = c2.number_input("Short answers", 0, 5, 2)
+            minutes = c3.number_input("Minutes", 5, 180, 20)
+            if st.button(
+                "Generate exam", type="primary",
+                icon=":material/fact_check:", use_container_width=True,
+            ):
+                if not picked:
+                    st.error("Pick at least one lecture.")
+                else:
+                    texts = {
+                        l: "\n".join(
+                            c["text"]
+                            for c in library.lecture_chunks(res["user_index"], l)
+                        )
+                        for l in picked
+                    }
+                    with st.spinner("Writing your exam from the slides..."):
+                        try:
+                            raw = coach_llm.invoke(
+                                exam_mod.build_exam_prompt(
+                                    texts, int(n_mcq), int(n_short)
+                                )
+                            ).content
+                            data = exam_mod.parse_exam(raw)
+                        except Exception as e:
+                            st.error(f"Could not build the exam: {e}")
+                        else:
+                            st.session_state.exam = {
+                                "data": data,
+                                "start": time.time(),
+                                "minutes": int(minutes),
+                            }
+                            st.rerun()
+
+        _exam_history(slug)
+        return
+
+    # ---------------- taking the exam ----------------
+    data = exam["data"]
+    left = exam["minutes"] * 60 - (time.time() - exam["start"])
+    left = max(0, int(left))
+
+    components.html(
+        f"""<div id="exam_timer" style="font:600 15px Inter, sans-serif;
+        letter-spacing:0.3px;"></div>
+        <script>
+        var left = {left};
+        var el = document.getElementById("exam_timer");
+        function tick() {{
+            var m = Math.floor(left / 60), s = left % 60;
+            el.textContent = "Time left: " + m + ":" + (s < 10 ? "0" : "") + s;
+            if (left > 0) {{ left--; setTimeout(tick, 1000); }}
+            else {{ el.textContent = "Time is up - submit your exam."; }}
+        }}
+        tick();
+        </script>""",
+        height=30,
+    )
+
+    st.markdown("#### Multiple choice")
+    for i, q in enumerate(data["mcq"]):
+        st.radio(
+            f"Q{i+1}. {q['question']}",
+            q["choices"],
+            index=None,
+            key=f"exam_mcq_{i}",
+        )
+
+    if data["short"]:
+        st.markdown("#### Short answers")
+        st.caption("These are graded by the AI against the model answer.")
+        for i, q in enumerate(data["short"]):
+            st.text_area(
+                f"S{i+1}. {q['question']}", key=f"exam_short_{i}", height=90
+            )
+
+    if st.button("Submit exam", type="primary", icon=":material/done_all:"):
+        review_mcq = []
+        mcq_flags = []
+        for i, q in enumerate(data["mcq"]):
+            chosen = st.session_state.get(f"exam_mcq_{i}")
+            ok = bool(chosen) and chosen == q["choices"][q["answer"]]
+            mcq_flags.append(ok)
+            review_mcq.append({
+                "question": q["question"], "lecture": q["lecture"],
+                "chosen": chosen, "correct": q["choices"][q["answer"]],
+                "ok": ok,
+            })
+
+        review_short = []
+        short_scores = []
+        for i, q in enumerate(data["short"]):
+            ans = st.session_state.get(f"exam_short_{i}", "") or ""
+            if not ans.strip():
+                grade = {"score": 0, "feedback": "No answer given."}
+            else:
+                try:
+                    grade = exam_mod.parse_short_grade(
+                        coach_llm.invoke(
+                            exam_mod.build_short_grading_prompt(
+                                q["question"], q["model_answer"], ans
+                            )
+                        ).content
+                    )
+                except Exception:
+                    grade = {"score": None, "feedback": ""}
+            short_scores.append(grade["score"])
+            review_short.append({
+                "question": q["question"], "lecture": q["lecture"],
+                "answer": ans, "model_answer": q["model_answer"],
+                "score": grade["score"], "feedback": grade["feedback"],
+            })
+
+        n_mcq = len(data["mcq"])
+        mcq_correct = sum(mcq_flags)
+        graded_short = [s for s in short_scores if s is not None]
+        short_avg = round(sum(graded_short) / len(graded_short)) if graded_short else 0
+
+        mcq_pct = (100 * mcq_correct / n_mcq) if n_mcq else 0
+        if data["short"]:
+            score_pct = round((mcq_pct * n_mcq + short_avg * len(data["short"]))
+                              / max(1, n_mcq + len(data["short"])))
+        else:
+            score_pct = round(mcq_pct)
+
+        weak = exam_mod.weak_topics(data, mcq_flags, short_scores)
+        weak = [w for w in weak if w["pct"] < 60]
+
+        late = (time.time() - exam["start"]) > exam["minutes"] * 60
+
+        st.session_state.exam_result = {
+            "score_pct": score_pct,
+            "n_mcq": n_mcq, "mcq_correct": mcq_correct,
+            "n_short": len(data["short"]), "short_avg": short_avg,
+            "weak": weak, "review_mcq": review_mcq,
+            "review_short": review_short, "late": late,
+        }
+        st.session_state.exam = None
+
+        hist = store.get_setting(slug, "exam_history", []) or []
+        hist.append({
+            "when": time.strftime("%Y-%m-%d %H:%M"),
+            "score_pct": score_pct,
+            "n_mcq": n_mcq, "n_short": len(data["short"]),
+            "weak": ", ".join(w["lecture"] for w in weak[:3]) or "none",
+        })
+        store.set_setting(slug, "exam_history", hist[-15:])
+        st.rerun()
+
+
+def render_planner_page(res, coach_llm=None):
+
+    slug = st.session_state.active_subject
+
+    st.title("Study planner")
+    st.caption(
+        "Tell me the exam date and I spread the lectures over the days "
+        "left. Check tasks off as you finish them."
+    )
+
+    if res.get("user_index") is None:
+        render_empty_state(
+            "calendar_month", "No slides yet",
+            "Upload lecture PDFs in My Library first, then come back.",
+        )
+        return
+
+    lectures = library.list_lectures(res["user_index"])
+    plan = store.get_setting(slug, "study_plan", None)
+
+    with st.container(border=True):
+        c1, c2 = st.columns([2, 1])
+        exam_day = c1.date_input(
+            "Exam date",
+            value=None,
+            min_value=dt.date.today() + dt.timedelta(days=1),
+        )
+        c2.write("")
+        c2.write("")
+        if c2.button(
+            "Build my plan", type="primary",
+            icon=":material/calendar_month:", use_container_width=True,
+        ):
+            if not exam_day:
+                st.error("Pick the exam date first.")
+            else:
+                try:
+                    plan = planner.build_plan(lectures, exam_day)
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    store.set_setting(slug, "study_plan", plan)
+                    st.rerun()
+
+    if not plan:
+        render_empty_state(
+            "calendar_month", "No plan yet",
+            "Pick your exam date above and build your plan.",
+        )
+        return
+
+    st.subheader(f"Exam on {plan['exam_date']}")
+    _progress_slot = st.empty()
+
+    changed = False
+    for di, day in enumerate(plan["days"]):
+        d = dt.date.fromisoformat(day["date"])
+        label = d.strftime("%A, %d %b")
+        is_today = d == dt.date.today()
+        with st.container(border=True):
+            st.markdown(
+                f"**{label}**" + ("  (today)" if is_today else "")
+            )
+            for ii, item in enumerate(day["items"]):
+                new_val = st.checkbox(
+                    item["text"], value=bool(item.get("done")),
+                    key=f"plan_{di}_{ii}",
+                )
+                if new_val != bool(item.get("done")):
+                    item["done"] = new_val
+                    changed = True
+
+    if changed:
+        store.set_setting(slug, "study_plan", plan)
+
+    done, total = planner.plan_progress(plan)
+    _progress_slot.progress(
+        done / total if total else 0.0,
+        text=f"{done} of {total} tasks done",
+    )
+
+    if st.button("Delete this plan", icon=":material/delete:"):
+        store.set_setting(slug, "study_plan", None)
+        st.rerun()
 
 
 def _subject_display_name(slug):
@@ -4265,6 +4871,87 @@ def render_reference_page(res, coach_llm):
 
 
 
+    # ---------------- Mind map ----------------
+
+    st.markdown("---")
+    st.subheader("Mind map")
+    st.caption(
+        "The lecture as a visual map: main topic, branches and key points. "
+        "Download it as an SVG image or a Markdown outline."
+    )
+
+    with st.container(border=True):
+
+        colm1, colm2 = st.columns([3, 1])
+
+        with colm1:
+            m_lecture = st.selectbox(
+                "Build the mind map for", lectures, key="mm_lecture"
+            )
+
+        with colm2:
+            st.write("")
+            m_build = st.button(
+                "Build mind map",
+                type="primary",
+                use_container_width=True,
+                icon=":material/account_tree:",
+                key="mm_build",
+            )
+
+    mm_key = f"mindmap::{m_lecture}"
+
+    if m_build:
+
+        chunks = library.lecture_chunks(index, m_lecture)
+
+        with st.spinner("Reading the slides and drawing the map..."):
+
+            try:
+
+                raw = coach_llm.invoke(
+                    mindmap.build_mindmap_prompt(m_lecture, chunks)
+                ).content
+
+                tree = mindmap.parse_mindmap(raw)
+
+            except Exception as e:
+                st.error(f"Could not build the mind map: {e}")
+            else:
+                store.set_setting(slug, mm_key, tree)
+                st.rerun()
+
+    mm_tree = store.get_setting(slug, mm_key)
+
+    if mm_tree:
+
+        svg = mindmap.render_svg(mm_tree)
+        components.html(
+            f'<div style="overflow:auto; background:var(--surface); '
+            f'border:1px solid #E1DCD2; border-radius:10px; padding:8px">'
+            f"{svg}</div>",
+            height=min(640, 120 + 60 * len(mm_tree.get("children", [])) + 200),
+            scrolling=True,
+        )
+
+        dl1, dl2 = st.columns(2)
+        dl1.download_button(
+            "Download as SVG",
+            data=svg,
+            file_name=f"mindmap-{m_lecture.replace(' ', '-')}.svg",
+            mime="image/svg+xml",
+            icon=":material/download:",
+        )
+        dl2.download_button(
+            "Download as Markdown",
+            data=mindmap.to_markdown(mm_tree),
+            file_name=f"mindmap-{m_lecture.replace(' ', '-')}.md",
+            mime="text/markdown",
+            icon=":material/download:",
+        )
+
+
+
     if not all_terms:
         st.info("No reference built yet. Pick a lecture above and build it.")
         return
@@ -4469,6 +5156,8 @@ if page == "Flashcards":
 # =====================================================================
 
 for _new_page, _renderer in (
+    ("Exam", render_exam_page),
+    ("Planner", render_planner_page),
     (SUMMARY_PAGE, render_summaries_page),
     (REFERENCE_PAGE, render_reference_page),
     (ROADMAP_PAGE, render_roadmap_page),
@@ -4496,7 +5185,9 @@ top_bar(
 # =====================================================================
 
 typed_question = st.chat_input(
-    "Ask about a lecture topic..."
+    "Ask about a lecture topic...",
+    accept_file=False,
+    accept_audio=False,
 )
 
 new_question = typed_question
@@ -4677,6 +5368,9 @@ if st.session_state.question is not None:
                     )
                 )
             )
+
+            if st.session_state.get("web_notice"):
+                st.info(st.session_state.web_notice, icon=":material/travel_explore:")
 
             st.download_button(
                 "Save as a note (.md)",

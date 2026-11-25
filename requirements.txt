@@ -13,6 +13,7 @@ langchain-openai==1.6.5
 python-dotenv==1.2.3
 tavily-python>=0.5
 pypdf==6.19.0
+pymupdf==1.28.2
 pandas==3.0.6
 
 # ---------- Notebook only (Study_Assistant_Pipeline.ipynb) ----------

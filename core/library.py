@@ -225,6 +225,29 @@ def list_subjects():
     return subjects
 
 
+def rename_subject(slug, new_name):
+    """Change the display name of a subject (the slug and files stay)."""
+
+    new_name = " ".join((new_name or "").split())
+
+    if not new_name:
+        raise LibraryError("Write a subject name first.")
+
+    if len(new_name) > MAX_SUBJECT_NAME:
+        raise LibraryError(
+            f"The subject name is too long (max {MAX_SUBJECT_NAME} characters)."
+        )
+
+    other = _slugify(new_name)
+    if other != slug and (DATA_DIR / other).exists():
+        raise LibraryError("A subject with this name already exists.")
+
+    d = _subject_dir(slug)
+    meta = _read_json(d / "meta.json")
+    meta["name"] = new_name
+    _write_json(d / "meta.json", meta)
+
+
 def delete_subject(slug):
     shutil.rmtree(_subject_dir(slug))
 
@@ -514,6 +537,7 @@ def search(index, query, query_dense, alpha=0.5, top_k=3, reranker=None,
             "id": index["chunks"][i]["id"],
             "lecture": index["chunks"][i]["lecture"],
             "page": index["chunks"][i]["page"],
+            "source": index["chunks"][i].get("source", ""),
             "text": index["chunks"][i]["text"],
             "score": float(hybrid[i]),
         }

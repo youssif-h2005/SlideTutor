@@ -113,7 +113,10 @@ def build_web_prompt(query: str, chunks: list, web_results: list) -> str:
     ]
 
     slides_block = "\n\n---\n\n".join(slide_parts) or "(none)"
-    web_block = "\n\n---\n\n".join(web_parts) or "(none)"
+    web_block = (
+        "\n\n---\n\n".join(web_parts)
+        or "(unavailable - no web results were provided)"
+    )
 
     return f"""You are a helpful tutor helping a student study an AI / Machine Learning course.
 
@@ -122,9 +125,15 @@ You have two kinds of sources below: LECTURE SLIDES (the student's course) and W
 How to answer:
 1. The lecture slides are the student's course and the exam source: answer
    from them first and cite them like [K-means p.12].
-2. Add from the web results ONLY what the slides do not cover, cited like
-   [Web: wikipedia.org]. If the slides already answer the question, do not
-   add a web section at all - no "additional perspectives" extras.
+2. Structure the answer in EXACTLY these parts, in this order, each with a
+   bold heading:
+   - **From your slides**: what the lecture slides say, cited by page.
+     Include this part only when chunks were provided above; if there are
+     none, start directly with the web part.
+   - **From the web**: the answer from the web results, cited like
+     [Web: wikipedia.org]. If the WEB RESULTS below say
+     "(unavailable - no web results were provided)", write exactly one line
+     under this heading: web search is unavailable right now.
 3. Use a web result ONLY if it is directly relevant to the question. Silently
    ignore irrelevant results: never mention them, never comment on the search
    itself or on how many results were checked.

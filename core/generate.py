@@ -207,7 +207,10 @@ def build_combined_prompt(query, chunks, web_results):
     web_parts = [f"[Web: {r['domain']}]\n{r['content']}" for r in web_results]
 
     slides_block = "\n\n---\n\n".join(slide_parts) or "(none)"
-    web_block = "\n\n---\n\n".join(web_parts) or "(none)"
+    web_block = (
+        "\n\n---\n\n".join(web_parts)
+        or "(unavailable - no web results were provided)"
+    )
 
     return f"""You are a helpful tutor helping a student study an AI / Machine Learning course.
 
@@ -216,15 +219,17 @@ You have LECTURE SLIDES, WEB RESULTS, and your own knowledge.
 How to answer:
 1. The lecture slides are the student's course and the exam source. The answer
    is built on them, cited like [K-means p.12].
-2. Structure the answer in these parts, in this order, each with a bold heading:
-   - **From your slides**: what the lecture slides say about the question.
-     Skip this part only if nothing in the slides relates to the question.
-   - **From the web**: include this part ONLY when the slides do not cover the
-     question (missing completely or missing its core). Use directly relevant
-     web results, cited like [Web: wikipedia.org]. When the slides answer the
-     question, leave this part out entirely: no extra perspectives, no extras.
-   - **Beyond the slides**: optional, at most 2 short sentences of general
-     background. Leave it out when the slides answer the question.
+2. Structure the answer in EXACTLY these three parts, in this order, each
+   with a bold heading. NEVER skip or merge a part:
+   - **From your slides**: what the lecture slides say about the question,
+     cited by page. If the slides do not cover the question, write one line
+     saying so under this heading.
+   - **From the web**: 1-3 short bullets that add context beyond the slides,
+     cited like [Web: wikipedia.org]. If the WEB RESULTS below say
+     "(unavailable - no web results were provided)", write exactly one line
+     under this heading: web search is unavailable right now.
+   - **Beyond the slides**: 1-2 short sentences of general background from
+     your own knowledge. Always include this part.
 3. Never write bracketed source tags like [AI knowledge] or [AI] in the answer
    text. The part headings are enough.
 4. Never mention the search process, the number of results, or any result you

@@ -63,6 +63,23 @@ On Streamlit Community Cloud (free):
 
 No API key is ever stored in the repo.
 
+## Keeping your lectures on free hosting
+
+Streamlit Community Cloud wipes the disk when the app sleeps or restarts, so uploaded PDFs disappear. Two free ways to never lose them:
+
+1. **Commit them in the repo (recommended):** put your PDFs in `data/<Subject Name>/` (one folder per subject) and push. On every startup the app indexes any PDF it has not seen yet, automatically. Deleting a subject or file in the app stays deleted - syncing never brings it back.
+2. **Backup and restore:** in **Settings -> Backup and restore**, download one zip with everything (subjects, PDFs, progress, chat history) and restore it anytime.
+
+## What's inside
+
+- **Explain Topic**: ask anything; answers cite the slide pages, understand follow-up questions, and every chat is saved (reopen, continue, delete, export as Markdown). "View slide" under any answer shows the actual slide image.
+- **Quiz + Exam mode**: quick quizzes per topic, or a timed mock exam from the lectures you pick (MCQ graded exactly by the app, short answers AI-graded and labelled, weak-topic report, exam history).
+- **Flashcards + Review**: spaced repetition with your own schedule.
+- **Summaries, Reference, Formula sheet, Mind maps**: per lecture, one click each. Mind maps export as SVG or Markdown.
+- **Study planner**: pick the exam date, get the lectures spread over the days left, check tasks off.
+- **Themes**: Classic, Dark, Slate, Ocean, Forest, Original, plus an accent color picker.
+- **Library**: multiple subjects, rename, delete, per-subject settings.
+
 ## How it works
 
 1. You create a subject and upload lecture PDFs (**My Library**). Each page becomes one chunk; a local embedding model (`BAAI/bge-small-en-v1.5`) indexes them.
