@@ -38,6 +38,7 @@ from sentence_transformers import CrossEncoder
 from core.web_search import web_search, build_web_prompt
 from core import library, store
 from core import cards as store_cards
+from core import chat_store
 from core import bank as qbank
 from core import generate, llm as llm_providers
 
@@ -528,14 +529,25 @@ def answer_question(
 
         chunks = []
 
+        # Follow-ups ("explain more", "فهمني أكتر") only make sense with
+        # the previous turns: search for the original topic, not the
+        # follow-up words, and give the model the conversation as context.
+        conv_turns = st.session_state.get("conv_turns") or []
+        search_question = question
+        if conv_turns and generate.is_followup(question, conv_turns):
+            search_question = conv_turns[-1]["q"] + " - " + question
+        history_block = (
+            generate.build_history_block(conv_turns) if conv_turns else ""
+        )
+
         if "Lectures" in mode:
             chunks = hybrid_search(
-                question,
+                search_question,
                 res
             )
 
         if "Web" in mode:
-            web = web_search(question)
+            web = web_search(search_question)
             web_results = web["results"]
             web_error = web["error"]
 
@@ -555,6 +567,11 @@ def answer_question(
             )
         else:
             prompt = build_web_prompt(question, chunks, web_results)
+
+        if history_block and "Question:" in prompt:
+            prompt = prompt.replace(
+                "Question:", history_block + "Question:", 1
+            )
 
         _rules = "\n".join(r for r in (style_rule(), language_rule()) if r)
         if _rules:
@@ -597,6 +614,19 @@ def answer_question(
     st.session_state.question = question
     st.session_state.answer = answer
     st.session_state.chunks = chunks
+
+    conv_turns = conv_turns + [
+        {"q": question, "a": answer, "mode": mode, "ts": time.time()}
+    ]
+    st.session_state.conv_turns = conv_turns
+    try:
+        st.session_state.conv_id = chat_store.save_conversation(
+            st.session_state.get("active_subject"),
+            st.session_state.get("conv_id"),
+            conv_turns,
+        )
+    except Exception:
+        pass
     st.session_state.web_results = web_results
     st.session_state.web_error = web_error
 
@@ -2792,6 +2822,11 @@ if "question" not in st.session_state:
     st.session_state.chunks = []
     st.session_state.timing = {}
 
+if "conv_turns" not in st.session_state:
+
+    st.session_state.conv_turns = []
+    st.session_state.conv_id = None
+
 
 # ---------------- Related concepts / concept map state ----------------
 
@@ -3258,6 +3293,78 @@ if _theme_pick != _theme_now:
     except Exception:
         pass
     st.rerun()
+
+if page == "Explain Topic":
+
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("### Chats")
+
+    if st.sidebar.button(
+        "New chat",
+        icon=":material/add:",
+        use_container_width=True,
+    ):
+        st.session_state.conv_turns = []
+        st.session_state.conv_id = None
+        st.session_state.question = None
+        st.session_state.answer = None
+        st.session_state.chunks = []
+        st.session_state.related_concepts = []
+        st.rerun()
+
+    _conv_slug = st.session_state.get("active_subject")
+
+    def _open_past_chat():
+        pick = st.session_state.get("conv_pick", "")
+        cid = st.session_state.get("conv_pick_map", {}).get(pick)
+        if not cid:
+            return
+        conv = chat_store.load_conversation(_conv_slug, cid)
+        if not conv:
+            return
+        st.session_state.conv_id = conv["id"]
+        st.session_state.conv_turns = conv.get("turns", [])
+        if st.session_state.conv_turns:
+            _last = st.session_state.conv_turns[-1]
+            st.session_state.question = _last["q"]
+            st.session_state.answer = _last["a"]
+        st.session_state.chunks = []
+        st.session_state.related_concepts = []
+        st.session_state.conv_pick = "(open a past chat)"
+
+    _convs = chat_store.list_conversations(_conv_slug)
+
+    if _convs:
+        _conv_pick_map = {
+            f"{c['title']} · {c['updated'][5:10]} · {c['id'][:4]}": c["id"]
+            for c in _convs
+        }
+        st.session_state.conv_pick_map = _conv_pick_map
+        st.sidebar.selectbox(
+            "Past chats",
+            ["(open a past chat)"] + list(_conv_pick_map),
+            key="conv_pick",
+            on_change=_open_past_chat,
+            label_visibility="collapsed",
+        )
+
+    if st.session_state.get("conv_id"):
+        if st.sidebar.button(
+            "Delete this chat",
+            icon=":material/delete:",
+            use_container_width=True,
+        ):
+            chat_store.delete_conversation(
+                _conv_slug, st.session_state.conv_id
+            )
+            st.session_state.conv_turns = []
+            st.session_state.conv_id = None
+            st.session_state.question = None
+            st.session_state.answer = None
+            st.session_state.chunks = []
+            st.session_state.related_concepts = []
+            st.rerun()
+
 
 if page == "Quiz":
 
@@ -3750,6 +3857,11 @@ def render_settings_page():
 
     st.title("Settings")
     st.caption(f"These settings belong to the subject: {name}")
+    st.caption(
+        "Note: on free hosting (Streamlit Cloud) chat history, uploads and "
+        "progress are kept while the app is running, but reset when it "
+        "sleeps or restarts."
+    )
 
     for kind, text in st.session_state.pop("set_msgs", []):
         getattr(st, kind)(text)
@@ -4042,6 +4154,117 @@ def render_reference_page(res, coach_llm):
         if g and g.get("terms"):
             all_terms.extend(g["terms"])
 
+    # ---------------- Formula sheet ----------------
+
+    st.markdown("---")
+    st.subheader("Formula sheet")
+    st.caption(
+        "Every formula from a lecture, with what each symbol means - "
+        "ready for exam revision."
+    )
+
+    with st.container(border=True):
+
+        colf1, colf2 = st.columns([3, 1])
+
+        with colf1:
+            f_lecture = st.selectbox(
+                "Build the formula sheet for", lectures, key="fs_lecture"
+            )
+
+        with colf2:
+            st.write("")
+            f_build = st.button(
+                "Build formula sheet",
+                type="primary",
+                use_container_width=True,
+                icon=":material/functions:",
+                key="fs_build",
+            )
+
+    if f_build:
+
+        chunks = library.lecture_chunks(index, f_lecture)
+
+        with st.spinner("Reading the slides and extracting the formulas..."):
+
+            try:
+
+                raw = coach_llm.invoke(
+                    generate.build_formulas_prompt(f_lecture, chunks)
+                ).content
+
+                data = generate.parse_json_loose(raw)
+
+                formulas = []
+
+                if isinstance(data, dict) and isinstance(data.get("formulas"), list):
+                    for t in data["formulas"]:
+                        if isinstance(t, dict) and t.get("formula"):
+                            formulas.append({
+                                "name": str(t.get("name") or "Formula").strip(),
+                                "formula": str(t["formula"]).strip().strip("$").strip(),
+                                "meaning": str(t.get("meaning") or "").strip(),
+                                "page": t.get("page"),
+                                "lecture": f_lecture,
+                            })
+
+                store.set_setting(
+                    slug, f"formulas::{f_lecture}", {"formulas": formulas}
+                )
+
+                if formulas:
+                    st.success(f"{len(formulas)} formulas saved.")
+                else:
+                    st.info("No formulas found in this lecture.")
+
+            except Exception as e:
+                st.error(f"Failed: {e}")
+
+    all_formulas = []
+
+    for lec in lectures:
+
+        fs = store.get_setting(slug, f"formulas::{lec}")
+
+        if fs and fs.get("formulas"):
+            all_formulas.extend(fs["formulas"])
+
+    if all_formulas:
+
+        md_lines = ["# Formula sheet", ""]
+
+        for f in all_formulas:
+
+            page = f" p.{f['page']}" if f.get("page") else ""
+
+            with st.container(border=True):
+                st.markdown(
+                    f"**{f['name']}**  "
+                    f"<span class='ref-src'>{f['lecture']}{page}</span>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(f"$${f['formula']}$$")
+                if f.get("meaning"):
+                    st.caption(f["meaning"])
+
+            md_lines += [
+                f"## {f['name']} ({f['lecture']}{page})",
+                f"$${f['formula']}$$",
+                f.get("meaning", ""),
+                "",
+            ]
+
+        st.download_button(
+            "Download the formula sheet (.md)",
+            "\n".join(md_lines),
+            file_name="formula_sheet.md",
+            mime="text/markdown",
+            icon=":material/download:",
+        )
+
+
+
     if not all_terms:
         st.info("No reference built yet. Pick a lecture above and build it.")
         return
@@ -4090,7 +4313,6 @@ def render_reference_page(res, coach_llm):
                 unsafe_allow_html=True,
             )
             st.write(t["definition"])
-
 
 def render_roadmap_page(res, coach_llm):
 
@@ -4411,7 +4633,7 @@ if st.session_state.question is not None:
                 ]
             )
 
-        else:
+        elif st.session_state.chunks:
 
             task_card(
                 "Explain",
@@ -4426,6 +4648,14 @@ if st.session_state.question is not None:
     # ---------------------------------------------------------------
 
     with right:
+
+        _past_turns = (st.session_state.get("conv_turns") or [])[:-1]
+
+        for _t in _past_turns[-6:]:
+
+            with st.container(border=True):
+                st.markdown(f"**{_t['q']}**")
+                st.markdown(fix_math(highlight_citations(_t["a"])))
 
         st.markdown(
             f"""

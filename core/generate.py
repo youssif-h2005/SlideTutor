@@ -255,3 +255,61 @@ WEB RESULTS:
 Question: {query}
 
 Answer:"""
+
+_FOLLOWUP_RE = re.compile(
+    r"(more|again|simpler|another|else|continue|example|this|that|it|they|them"
+    r"|اكتر|أكتر|كمان|تاني|تانية|مثال|وضح|اشرح|ده|دي|هذا|هذه|ذلك)",
+    re.I,
+)
+
+
+def is_followup(question, turns):
+    """True when a question only makes sense with the previous turns.
+
+    Short queries ("explain more", "فهمني أكتر") and pronoun/continuation
+    queries are follow-ups; a fresh full question is not.
+    """
+    if not turns:
+        return False
+    words = re.findall(r"[\w\u0600-\u06FF]+", question.strip(), re.UNICODE)
+    if len(words) <= 4:
+        return True
+    return len(words) <= 10 and bool(_FOLLOWUP_RE.search(question))
+
+
+def build_history_block(turns, max_turns=3, max_answer_chars=500):
+    """Recent turns as a prompt block so follow-ups resolve in context."""
+    lines = [
+        "CONVERSATION SO FAR (context only - answer the LAST question):"
+    ]
+    for t in turns[-max_turns:]:
+        lines.append(f"Student: {t.get('q', '')}")
+        lines.append(f"Tutor: {(t.get('a') or '')[:max_answer_chars]}")
+    return "\n".join(lines) + "\n\n"
+
+def build_formulas_prompt(lecture, chunks):
+    """Formula sheet for one lecture: every formula from the slides."""
+
+    return f"""You build a formula sheet for the lecture "{lecture}".
+
+From ONLY the slides below, extract every formula, equation, rule or
+algorithm step a student must memorize for the exam.
+
+Return ONLY a JSON object:
+{{
+  "formulas": [
+    {{"name": "short name", "formula": "the formula in LaTeX", "meaning": "one line: what each symbol means and when to use it", "page": 12}}
+  ]
+}}
+
+Rules:
+1. Formulas come from the slides only. No outside knowledge.
+2. Write each formula in LaTeX WITHOUT $ delimiters (the app adds them).
+3. "page" is the slide page the formula comes from.
+4. If the slides contain no formulas, return {{"formulas": []}}.
+
+SLIDES:
+{_slides_block(chunks)}
+
+JSON:"""
+
