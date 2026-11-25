@@ -74,7 +74,7 @@ EXAMPLE_QUESTIONS = [
 
 st.set_page_config(
     page_title="Study Assistant",
-    page_icon="📘",
+    page_icon=":material/school:",
     layout="wide",
 )
 
@@ -345,10 +345,16 @@ The context below contains the lecture slides most relevant to the question.
 How to answer:
 1. Find every sentence in the context related to the question, even if it uses different words.
 2. Explain clearly using only those sentences. Do not add outside knowledge.
-3. If the slides cover the question only partly, explain what they cover,
+3. Write like a tutor in a chat: go straight to the explanation, short
+   paragraphs or bullets, usually 120-300 words. No long dumps.
+4. Write formulas in LaTeX: $...$ for inline math, $$...$$ for display math.
+5. No opening or closing filler: no "Sure", no "I hope this helps",
+   no summary of what you just said, no offers of further help.
+6. If the slides cover the question only partly, explain what they cover,
    then add one line saying what they do not cover.
-4. Reply "{NOT_FOUND_ANSWER}" ONLY if nothing in the context is related.
-5. Ignore slides that are not related to the question, and cite only the slides you actually used, like [K-means p.12].
+7. Reply "{NOT_FOUND_ANSWER}" ONLY if nothing in the context is related.
+8. Ignore slides that are not related to the question, and cite only the
+   slides you actually used, like [K-means p.12].
 
 Context:
 {context}
@@ -1460,7 +1466,7 @@ def show_flashcard():
     if source:
 
         st.caption(
-            f"📖 Source: {source['lecture']} · "
+            f"Source: {source['lecture']} · "
             f"p.{source['page']}"
         )
 
@@ -1477,7 +1483,8 @@ def show_flashcard():
     with col1:
 
         if st.button(
-            "← Previous",
+            "Previous",
+                icon=":material/arrow_back:",
             disabled=(index == 0),
             use_container_width=True
         ):
@@ -1488,7 +1495,8 @@ def show_flashcard():
     with col2:
 
         if st.button(
-            "🔀 Shuffle",
+            "Shuffle",
+                icon=":material/shuffle:",
             use_container_width=True
         ):
 
@@ -1504,7 +1512,8 @@ def show_flashcard():
     with col3:
 
         if st.button(
-            "Next →",
+            "Next",
+                icon=":material/arrow_forward:",
             disabled=(index == len(cards) - 1),
             use_container_width=True
         ):
@@ -1547,7 +1556,7 @@ def render_flashcards_page(
     # Settings
     # ---------------------------------------------------------------
 
-    st.markdown("### ⚙️ Flashcard Settings")
+    st.markdown("### Flashcard settings")
 
     col1, col2, col3 = st.columns(3)
 
@@ -1596,7 +1605,7 @@ def render_flashcards_page(
     with col3:
 
         st.caption(
-            f"📚 {n_lectures} lectures · "
+            f"{n_lectures} lectures · "
             f"{n_slides} slides available"
         )
 
@@ -1607,14 +1616,14 @@ def render_flashcards_page(
     with col1:
 
         include_formulas = st.checkbox(
-            "➗ Include formulas",
+            "Include formulas",
             value=True
         )
 
     with col2:
 
         include_examples = st.checkbox(
-            "💡 Include examples",
+            "Include examples",
             value=True
         )
 
@@ -1623,7 +1632,8 @@ def render_flashcards_page(
     # ---------------------------------------------------------------
 
     if st.button(
-        "✨ Generate Flashcards",
+        "Generate flashcards",
+            icon=":material/style:",
         type="primary",
         use_container_width=True
     ):
@@ -1691,7 +1701,7 @@ def render_flashcards_page(
         with col1:
 
             st.markdown(
-                f"### 📚 {st.session_state.flashcard_topic}"
+                f"### {st.session_state.flashcard_topic}"
             )
 
             st.caption(
@@ -1702,7 +1712,8 @@ def render_flashcards_page(
         with col2:
 
             if st.button(
-                "🗑️ Clear Cards",
+                "Clear cards",
+            icon=":material/delete:",
                 use_container_width=True
             ):
 
@@ -1738,6 +1749,26 @@ def buddy_html():
 </div>
 </div>
 """
+
+
+def fix_math(md):
+    """Convert \\(...\\) and \\[...\\] LaTeX delimiters to $...$ / $$...$$
+    so Streamlit renders the math instead of printing raw code."""
+    if not md:
+        return md
+    md = re.sub(
+        r"\\\[(.+?)\\\]",
+        lambda m: "\n$$" + m.group(1).strip() + "$$\n",
+        md,
+        flags=re.S,
+    )
+    md = re.sub(
+        r"\\\((.+?)\\\)",
+        lambda m: "$" + m.group(1).strip() + "$",
+        md,
+        flags=re.S,
+    )
+    return md
 
 
 def highlight_citations(answer):
@@ -1839,7 +1870,7 @@ def task_card(
 def show_sources(chunks):
 
     with st.expander(
-        f"📄 Slides used ({len(chunks)})"
+        f"Slides used ({len(chunks)})"
     ):
 
         for c in chunks:
@@ -2217,7 +2248,7 @@ def render_quiz_page(
     # Settings
     # ---------------------------------------------------------------
 
-    st.markdown("### ⚙️ Quiz Settings")
+    st.markdown("### Quiz settings")
 
     col1, col2 = st.columns(2)
 
@@ -2245,7 +2276,8 @@ def render_quiz_page(
         )
 
     if st.button(
-        "📝 Generate Quiz",
+        "Generate quiz",
+            icon=":material/quiz:",
         type="primary",
         use_container_width=True
     ):
@@ -2297,7 +2329,7 @@ def render_quiz_page(
     if not st.session_state.quiz:
 
         st.caption(
-            f"📚 {n_lectures} lectures · "
+            f"{n_lectures} lectures · "
             f"{n_slides} slides available"
         )
 
@@ -2316,7 +2348,7 @@ def render_quiz_page(
     with col1:
 
         st.markdown(
-            f"### 📝 {st.session_state.quiz_topic}"
+            f"### {st.session_state.quiz_topic}"
         )
 
         lecture_names = []
@@ -2337,7 +2369,8 @@ def render_quiz_page(
     with col2:
 
         if st.button(
-            "🗑️ Clear Quiz",
+            "Clear quiz",
+            icon=":material/delete:",
             use_container_width=True
         ):
 
@@ -2358,7 +2391,7 @@ def render_quiz_page(
         ):
 
             st.markdown(
-                "#### 📝 Quiz"
+                "#### Quiz"
             )
 
             for i, q in enumerate(
@@ -2522,9 +2555,9 @@ def render_quiz_page(
             ):
 
                 mark = (
-                    "✅"
+                    "Correct"
                     if is_correct
-                    else "❌"
+                    else "Wrong"
                 )
 
                 question_title(
@@ -2560,7 +2593,7 @@ def render_quiz_page(
                         if slide is not None:
 
                             with st.expander(
-                                f"📖 Review this slide: "
+                                f"Review this slide: "
                                 f"{slide['lecture']} "
                                 f"p.{slide['page']}"
                             ):
@@ -2575,7 +2608,8 @@ def render_quiz_page(
         with col_new:
 
             if st.button(
-                "🔄 New quiz on this topic",
+                "New quiz on this topic",
+                icon=":material/refresh:",
                 use_container_width=True
             ):
 
@@ -2597,7 +2631,8 @@ def render_quiz_page(
         with col_more:
 
             if st.button(
-                "➕ Add more questions",
+                "Add more questions",
+                icon=":material/add:",
                 use_container_width=True,
                 help=(
                     "Write another batch on the same topic and add it to "
@@ -2657,6 +2692,37 @@ st.markdown(
     unsafe_allow_html=True
 )
 
+st.markdown(
+    """
+<style>
+/* Study Mode navigation: flat list look in every theme */
+section[data-testid="stSidebar"] [data-testid="stButton"] > button {
+    justify-content: flex-start;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    min-height: 2.3rem;
+    padding: 0.25rem 0.7rem;
+    font-weight: 500;
+}
+section[data-testid="stSidebar"] [data-testid="stButton"] > button:hover {
+    background: rgba(128, 128, 128, 0.14);
+    border-color: transparent;
+    color: inherit;
+}
+section[data-testid="stSidebar"] [data-testid="stButton"] > button[kind="primary"] {
+    background: rgba(128, 128, 128, 0.18);
+    color: inherit;
+}
+section[data-testid="stSidebar"] [data-testid="stButton"] > button p {
+    font-size: 0.95rem;
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
 
 # =====================================================================
 # 7) Session state
@@ -2688,7 +2754,7 @@ if "concept_edges" not in st.session_state:
 
 if "page_radio" not in st.session_state:
 
-    st.session_state.page_radio = "💡 Explain Topic"
+    st.session_state.page_radio = "Explain Topic"
 
 
 if "pending_page" not in st.session_state:
@@ -2842,13 +2908,13 @@ else:
 # =====================================================================
 
 BUILTIN_SUBJECT = None  # kept so older code still works: None = no subject
-LIBRARY_PAGE = "\U0001F4C2 My Library"
-DASHBOARD_PAGE = "\U0001F4CA Dashboard"
-REVIEW_PAGE = "\U0001F501 Review"
-SETTINGS_PAGE = "\u2699 Settings"
-SUMMARY_PAGE = "\U0001F4D1 Summaries"
-REFERENCE_PAGE = "\U0001F50E Reference"
-ROADMAP_PAGE = "\U0001F5FA Roadmap"
+LIBRARY_PAGE = "My Library"
+DASHBOARD_PAGE = "Dashboard"
+REVIEW_PAGE = "Review"
+SETTINGS_PAGE = "Settings"
+SUMMARY_PAGE = "Summaries"
+REFERENCE_PAGE = "Reference"
+ROADMAP_PAGE = "Roadmap"
 SUBJECT_RESET_KEYS = {
     "question": None, "answer": None, "chunks": [], "web_results": [],
     "related_concepts": [], "concept_edges": [], "quiz": [],
@@ -2995,35 +3061,61 @@ for meta in res["stored_metas"]:
 # =====================================================================
 
 st.sidebar.markdown(
-    "## 📚 Study Mode"
+    "## Study Mode"
 )
 
-# Apply any page switch requested by a button elsewhere in the app
-# (must happen BEFORE the radio widget below is instantiated —
-# Streamlit forbids writing to a widget's key after that).
+# Apply any page switch requested by a button elsewhere in the app.
 
 if st.session_state.pending_page is not None:
 
     st.session_state.page_radio = st.session_state.pending_page
     st.session_state.pending_page = None
 
-page = st.sidebar.radio(
-    "Choose a mode",
-    [
-        "💡 Explain Topic",
-        "📝 Quiz",
-        "📚 Flashcards",
-        SUMMARY_PAGE,
-        REFERENCE_PAGE,
-        ROADMAP_PAGE,
-        LIBRARY_PAGE,
-        DASHBOARD_PAGE,
-        REVIEW_PAGE,
-        SETTINGS_PAGE
-    ],
-    label_visibility="collapsed",
-    key="page_radio"
-)
+NAV_PAGES = [
+    "Explain Topic",
+    "Quiz",
+    "Flashcards",
+    SUMMARY_PAGE,
+    REFERENCE_PAGE,
+    ROADMAP_PAGE,
+    LIBRARY_PAGE,
+    DASHBOARD_PAGE,
+    REVIEW_PAGE,
+    SETTINGS_PAGE,
+]
+
+NAV_ICONS = {
+    "Explain Topic": ":material/lightbulb:",
+    "Quiz": ":material/quiz:",
+    "Flashcards": ":material/style:",
+    "Summaries": ":material/summarize:",
+    "Reference": ":material/menu_book:",
+    "Roadmap": ":material/route:",
+    "My Library": ":material/library_books:",
+    "Dashboard": ":material/dashboard:",
+    "Review": ":material/event_repeat:",
+    "Settings": ":material/settings:",
+}
+
+if st.session_state.page_radio not in NAV_PAGES:
+    st.session_state.page_radio = NAV_PAGES[0]
+
+for _nav_page in NAV_PAGES:
+    if st.sidebar.button(
+        _nav_page,
+        icon=NAV_ICONS[_nav_page],
+        key=f"nav_{_nav_page}",
+        use_container_width=True,
+        type=(
+            "primary"
+            if st.session_state.page_radio == _nav_page
+            else "secondary"
+        ),
+    ):
+        st.session_state.page_radio = _nav_page
+        st.rerun()
+
+page = st.session_state.page_radio
 
 st.sidebar.markdown("---")
 st.sidebar.radio(
@@ -3110,7 +3202,7 @@ if _theme_pick != _theme_now:
         pass
     st.rerun()
 
-if page == "📝 Quiz":
+if page == "Quiz":
 
     st.sidebar.markdown("---")
 
@@ -3285,7 +3377,8 @@ def render_dashboard_page(coach_llm=None):
 
             with col_wq:
                 if st.button(
-                    "📝 Quiz me on my weakest topic",
+                    "Quiz me on my weakest topic",
+                icon=":material/quiz:",
                     use_container_width=True,
                 ):
                     weakest = weak[0]["topic"]
@@ -3293,12 +3386,13 @@ def render_dashboard_page(coach_llm=None):
                         weakest = ""
                     st.session_state.quiz_topic = weakest
                     st.session_state.quiz_topic_input = weakest
-                    st.session_state.pending_page = "📝 Quiz"
+                    st.session_state.pending_page = "Quiz"
                     st.rerun()
 
             with col_wa:
                 if st.button(
-                    "🧭 Analyze my performance",
+                    "Analyze my performance",
+                icon=":material/analytics:",
                     use_container_width=True,
                 ):
                     if coach_llm is None:
@@ -3428,7 +3522,10 @@ def language_rule():
             "Write the whole answer in Arabic. Keep technical terms, "
             "formulas, slide ids and citations in English."
         )
-    return ""
+    return (
+        "Answer in the same language the student used in the question. "
+        "Keep technical terms, formulas, slide ids and citations in English."
+    )
 
 
 def style_rule():
@@ -3761,7 +3858,7 @@ def render_summaries_page(res, coach_llm):
     cache_key = f"summary::{lecture}"
     cached = store.get_setting(slug, cache_key)
 
-    label = "🔄 Regenerate summary" if cached else "✨ Generate summary"
+    label = "Regenerate summary" if cached else "Generate summary"
 
     if st.button(label, type="primary"):
 
@@ -3786,10 +3883,11 @@ def render_summaries_page(res, coach_llm):
     if cached:
 
         st.download_button(
-            "⬇ Download this summary (.md)",
+            "Download this summary (.md)",
             cached["text"],
             file_name=f"summary_{lecture}.md",
             mime="text/markdown",
+            icon=":material/download:",
         )
         st.markdown(cached["text"])
 
@@ -3917,10 +4015,11 @@ def render_reference_page(res, coach_llm):
             _w.writerow([t["term"], t["definition"], t["lecture"], t.get("page") or ""])
 
         st.download_button(
-            "⬇ Download the whole reference (.csv)",
+            "Download the whole reference (.csv)",
             _buf.getvalue(),
             file_name="study_reference.csv",
             mime="text/csv",
+            icon=":material/download:",
         )
 
     for t in shown:
@@ -3955,7 +4054,7 @@ def render_roadmap_page(res, coach_llm):
 
     lectures = library.list_lectures(index)
 
-    if st.button("🗺 Build / refresh my roadmap", type="primary"):
+    if st.button("Build / refresh my roadmap", type="primary", icon=":material/route:"):
 
         with st.spinner("Analyzing your results and lectures..."):
 
@@ -3996,7 +4095,7 @@ def render_roadmap_page(res, coach_llm):
         )
         return
 
-    icons = {"high": "🔴", "medium": "🟡", "low": "🟢"}
+    badges = {"high": "High priority", "medium": "Medium priority", "low": "Low priority"}
 
     for i, step in enumerate(data.get("steps", []), start=1):
 
@@ -4007,8 +4106,8 @@ def render_roadmap_page(res, coach_llm):
 
         with st.container(border=True):
             st.markdown(
-                f"**{i}. {step.get('lecture', '?')}**  "
-                f"{icons.get(priority, '🟡')} {priority}"
+                f"**{i}. {step.get('lecture', '?')}**  ·  "
+                f"{badges.get(priority, 'Medium priority')}"
             )
             if step.get("goal"):
                 st.caption(step["goal"])
@@ -4042,7 +4141,7 @@ if res.get("empty"):
 # 12) QUIZ PAGE
 # =====================================================================
 
-if page == "📝 Quiz":
+if page == "Quiz":
 
     if quiz_llm is None:
 
@@ -4066,7 +4165,7 @@ if page == "📝 Quiz":
 # 12b) FLASHCARD PAGE
 # =====================================================================
 
-if page == "📚 Flashcards":
+if page == "Flashcards":
 
     if flashcard_llm is None:
 
@@ -4285,17 +4384,20 @@ if st.session_state.question is not None:
         ):
 
             st.markdown(
-                highlight_citations(
-                    st.session_state.answer
+                fix_math(
+                    highlight_citations(
+                        st.session_state.answer
+                    )
                 )
             )
 
             st.download_button(
-                "⬇ Save as a note (.md)",
+                "Save as a note (.md)",
                 f"# {st.session_state.question}\n\n"
                 + st.session_state.answer,
                 file_name="note.md",
                 mime="text/markdown",
+                icon=":material/download:",
             )
 
             if not not_found:
@@ -4325,7 +4427,7 @@ if st.session_state.question is not None:
 
                 st.markdown(
                     "<div class='try-label'>"
-                    "🔎 You may also want to learn:"
+                    "You may also want to learn:"
                     "</div>",
                     unsafe_allow_html=True
                 )
@@ -4340,7 +4442,8 @@ if st.session_state.question is not None:
                 ):
 
                     if col.button(
-                        f"→ {concept}",
+                        f"{concept}",
+                    icon=":material/chevron_right:",
                         key=f"concept_{concept}",
                         use_container_width=True
                     ):
@@ -4366,7 +4469,8 @@ if st.session_state.question is not None:
             with qcol:
 
                 if st.button(
-                    "📝 Quiz me on this",
+                    "Quiz me on this",
+                    icon=":material/quiz:",
                     use_container_width=True
                 ):
 
@@ -4389,13 +4493,14 @@ if st.session_state.question is not None:
 
                     else:
 
-                        st.session_state.pending_page = "📝 Quiz"
+                        st.session_state.pending_page = "Quiz"
                         st.rerun()
 
             with fcol:
 
                 if st.button(
-                    "📚 Flashcards on this",
+                    "Flashcards on this",
+                    icon=":material/style:",
                     use_container_width=True
                 ):
 
@@ -4430,7 +4535,7 @@ if st.session_state.question is not None:
 
                     else:
 
-                        st.session_state.pending_page = "📚 Flashcards"
+                        st.session_state.pending_page = "Flashcards"
                         st.rerun()
 
     # ---------------------------------------------------------------
@@ -4460,7 +4565,7 @@ if st.session_state.question is not None:
     if st.session_state.concept_edges:
 
         with st.expander(
-            "🕸️ Concept Map (this session)"
+            "Concept map (this session)"
         ):
 
             dot = build_concept_graph_dot(
