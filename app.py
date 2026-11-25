@@ -146,11 +146,16 @@ def _secret(name):
     return os.getenv(name, "")
 
 
-def current_llm_config():
-    """The provider / model / key the student picked in Settings,
-    or the deployment default from secrets."""
+def chosen_llm_choice():
+    """The provider / model the student picked (sidebar or Settings).
+
+    Choice order: session pick > saved setting > deployment default from
+    secrets > the first provider. The saved setting keeps the choice
+    across restarts, like the theme.
+    """
     provider = (
         st.session_state.get("llm_provider")
+        or store.get_setting("", "llm_provider")
         or _secret("APP_PROVIDER")
         or llm_providers.DEFAULT_PROVIDER
     )
@@ -159,11 +164,37 @@ def current_llm_config():
     info = llm_providers.PROVIDERS[provider]
     model = (
         st.session_state.get("llm_model")
+        or store.get_setting("", "llm_model")
         or _secret("APP_MODEL")
         or info["models"][0]
     )
+    return provider, model
+
+
+def current_llm_config():
+    """The provider / model / key actually used, plus a note.
+
+    Key order: key typed in the app (session only) > st.secrets
+    (Streamlit Cloud) > .env (local). If the chosen provider has no key
+    but another provider does, that provider is used instead and the
+    note says so.
+    """
+    provider, model = chosen_llm_choice()
+    info = llm_providers.PROVIDERS[provider]
     key = st.session_state.get("llm_key") or _secret(info["key_name"])
-    return provider, model, key
+    if key:
+        return provider, model, key, None
+    for alt, alt_info in llm_providers.PROVIDERS.items():
+        if alt == provider:
+            continue
+        alt_key = _secret(alt_info["key_name"])
+        if alt_key:
+            note = (
+                f"No key for {provider} yet - "
+                f"using {alt} until you add one in Settings."
+            )
+            return alt, alt_info["models"][0], alt_key, note
+    return provider, model, None, None
 
 
 @st.cache_resource
@@ -185,20 +216,21 @@ def _cached_llms(provider, model, key):
 
 def load_llms():
     """The five LLM roles, or None when the selected provider has no key."""
-    provider, model, key = current_llm_config()
+    provider, model, key, _note = current_llm_config()
     if not key:
         return None
     return _cached_llms(provider, model, key)
 
 
 def show_key_needed():
-    provider, model, key = current_llm_config()
+    provider, model, key, _note = current_llm_config()
     info = llm_providers.PROVIDERS[provider]
     st.warning(
         f"This page needs an API key for **{provider}**.\n\n"
         f"1. Get a key here: {info['signup']}\n"
         f"2. Paste it on the Settings page, or add `{info['key_name']}` "
-        "to `.streamlit/secrets.toml` locally / the app Secrets on Streamlit Cloud."
+        "to `.env` or `.streamlit/secrets.toml` locally / "
+        "the app Secrets on Streamlit Cloud."
     )
 
 
@@ -3005,14 +3037,62 @@ st.sidebar.radio(
     ),
 )
 
-_sb_provider, _sb_model, _sb_key = current_llm_config()
-st.sidebar.caption(
-    "Model: "
-    + _sb_provider.replace(" (free)", "")
-    + " · "
-    + _sb_model
-    + ("" if _sb_key else "  (no key yet - see Settings)")
+_sb_provider, _sb_model, _sb_key, _sb_note = current_llm_config()
+_sb_choice_provider, _sb_choice_model = chosen_llm_choice()
+_sb_providers = list(llm_providers.PROVIDERS)
+_sb_pick = st.sidebar.selectbox(
+    "AI provider",
+    _sb_providers,
+    index=_sb_providers.index(_sb_choice_provider),
+    key="sb_provider_pick",
+    help="Groq and Gemini have free tiers. Get a key and paste it in Settings.",
 )
+_sb_info = llm_providers.PROVIDERS[_sb_pick]
+_sb_models = _sb_info["models"] + [llm_providers.CUSTOM_MODEL]
+_sb_model_now = (
+    _sb_choice_model if _sb_choice_model in _sb_models else _sb_info["models"][0]
+)
+_sb_model_pick = st.sidebar.selectbox(
+    "Model",
+    _sb_models,
+    index=_sb_models.index(_sb_model_now),
+    key="sb_model_pick",
+)
+_sb_custom = ""
+if _sb_model_pick == llm_providers.CUSTOM_MODEL:
+    _sb_custom = st.sidebar.text_input(
+        "Model id", value=_sb_choice_model, key="sb_model_custom"
+    )
+
+_sb_new_model = (
+    _sb_custom.strip()
+    if _sb_model_pick == llm_providers.CUSTOM_MODEL
+    else _sb_model_pick
+)
+if _sb_pick != _sb_choice_provider or (
+    _sb_new_model and _sb_new_model != _sb_choice_model
+):
+    st.session_state.llm_provider = _sb_pick
+    if _sb_new_model:
+        st.session_state.llm_model = _sb_new_model
+    store.set_setting("", "llm_provider", _sb_pick)
+    store.set_setting("", "llm_model", st.session_state.get("llm_model"))
+    st.rerun()
+
+if _sb_note:
+    st.sidebar.caption(_sb_note)
+if _sb_key:
+    st.sidebar.caption(
+        "Ready: " + _sb_provider.replace(" (free)", "") + " · " + _sb_model
+    )
+else:
+    st.sidebar.caption(
+        "No key for "
+        + _sb_provider.replace(" (free)", "")
+        + " yet - paste it in Settings, or add "
+        + _sb_info["key_name"]
+        + " to .env / app Secrets."
+    )
 
 _theme_now = current_theme()
 _theme_pick = st.sidebar.selectbox(
@@ -3526,7 +3606,7 @@ def render_settings_page():
     with st.container(border=True):
         st.subheader("AI model")
         provider_names = list(llm_providers.PROVIDERS)
-        cur_provider, cur_model, cur_key = current_llm_config()
+        cur_provider, cur_model = chosen_llm_choice()
         provider = st.selectbox(
             "Provider",
             provider_names,
@@ -3617,6 +3697,8 @@ def render_settings_page():
                     st.session_state.llm_model = custom_model.strip()
             else:
                 st.session_state.llm_model = model_pick
+            store.set_setting("", "llm_provider", provider)
+            store.set_setting("", "llm_model", st.session_state.get("llm_model"))
             if typed_key.strip():
                 st.session_state.llm_key = typed_key.strip()
             store.set_setting(slug, "rerank", bool(use_reranker))
@@ -3636,6 +3718,8 @@ def render_settings_page():
             store.set_setting(slug, key, None)
         for key in ("llm_provider", "llm_model", "llm_key"):
             st.session_state.pop(key, None)
+        store.set_setting("", "llm_provider", None)
+        store.set_setting("", "llm_model", None)
         for key in list(st.session_state.keys()):
             if key.startswith("set_") and key.endswith(slug):
                 del st.session_state[key]
