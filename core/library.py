@@ -460,6 +460,78 @@ def remove_file(slug, filename):
     _save_state(d, meta, chunks, emb)
 
 
+def add_recording(slug, filename, lecture, new_chunks, encode_fn, progress=None):
+    """Add (or replace) the text of one lecture recording in a subject.
+
+    new_chunks are the entries built by core.recording: the transcript, and
+    optionally the script and the notes. They are embedded and stored exactly
+    like slides, so search and the tutor find them the same way.
+    """
+
+    d = _subject_dir(slug)
+
+    filename = Path(filename or "").name
+
+    if not filename:
+        raise LibraryError("Missing file name.")
+
+    meta, chunks, emb = _load_state(d)
+
+    if filename in meta["files"]:
+        chunks, emb = _drop_source(chunks, emb, filename)
+
+    seen = {c["text"] for c in chunks}
+    kept = []
+
+    for chunk in new_chunks:
+
+        if chunk["text"] in seen:
+            continue
+
+        seen.add(chunk["text"])
+        kept.append(chunk)
+
+    if kept:
+
+        texts = [c["text"] for c in kept]
+        parts = []
+
+        for start in range(0, len(texts), EMBED_BATCH):
+
+            part = np.asarray(
+                encode_fn(texts[start:start + EMBED_BATCH]),
+                dtype=np.float32,
+            )
+
+            parts.append(part)
+
+            if progress:
+                progress(min(start + EMBED_BATCH, len(texts)), len(texts))
+
+        new_emb = np.vstack(parts)
+
+        if emb.shape[0] and emb.shape[1] != new_emb.shape[1]:
+            raise LibraryError(
+                "The embedding model changed since this subject was created. "
+                "Delete the subject and upload its files again."
+            )
+
+        emb = new_emb if emb.shape[0] == 0 else np.vstack([emb, new_emb])
+        chunks = chunks + kept
+
+    meta["files"][filename] = {
+        "lecture": lecture,
+        "pages": 0,
+        "kept": len(kept),
+        "added": time.strftime("%Y-%m-%d %H:%M"),
+        "kind": "recording",
+    }
+
+    _save_state(d, meta, chunks, emb)
+
+    return {"file": filename, "lecture": lecture, "kept": len(kept)}
+
+
 # ---------------------------------------------------------------------
 # Search (same formula as the main app: 0.5 meaning + 0.5 words)
 # ---------------------------------------------------------------------
