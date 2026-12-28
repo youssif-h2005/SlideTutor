@@ -7,6 +7,8 @@ formula sheet, mind maps and an exam-mode report.
 
 ![Home screen of the Study Assistant](assets/screenshot_home.png)
 
+**Live demo:** https://hcia-ai-study-assistant-bnjr4krss9dayf2jktd973.streamlit.app/
+
 Built by **[Youssif Elkomy](https://github.com/youssif-h2005)** as the final project of the
 NTI / Huawei Egyptian Talent Academy AI track, and used for the HCIA-AI course.
 
