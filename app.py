@@ -34,7 +34,6 @@ import numpy as np
 import streamlit as st
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
-from sklearn.feature_extraction.text import TfidfVectorizer
 from sentence_transformers import CrossEncoder
 from core.web_search import web_search, build_web_prompt
 from core import library, store
@@ -43,6 +42,7 @@ from core import chat_store
 from core import bank as qbank
 from core import generate, llm as llm_providers
 from core import seed, backup, slides, planner, mindmap
+from core import retrieval
 from core import exam as exam_mod
 import streamlit.components.v1 as components
 
@@ -59,6 +59,7 @@ MODEL_NAME = "BAAI/bge-small-en-v1.5"
 RERANKER_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 ALPHA = 0.5
 TOP_K = 5
+RERANK_POOL = 10  # candidates re-scored by the cross-encoder
 N_QUIZ_QUESTIONS = 3
 
 # Quiz page settings
@@ -254,29 +255,118 @@ def min_max(scores):
     )
 
 
+def english_variants(
+    question,
+    expand_llm
+):
+    """English search phrases for an Arabic question (cached per session).
+
+    The index is English: the embeddings and the TF-IDF vocabulary are
+    English, so an Arabic question is asked a few times in English before
+    searching. Cached because Streamlit reruns the whole script on every
+    click and the phrasings for one question never change.
+    """
+
+    if expand_llm is None or not retrieval.has_arabic(question):
+        return []
+
+    cache = st.session_state.get("_query_variants")
+
+    if cache is None:
+        cache = {}
+        st.session_state["_query_variants"] = cache
+
+    key = " ".join(question.lower().split())
+
+    if key in cache:
+        return cache[key]
+
+    try:
+        reply = expand_llm.invoke(
+            retrieval.build_expansion_prompt(question)
+        ).content
+        variants = retrieval.parse_variants(reply, question)
+    except Exception:
+        variants = []
+
+    cache[key] = variants
+    return variants
+
+
 def hybrid_search(
     query,
     res,
     alpha=ALPHA,
-    top_k=TOP_K
+    top_k=TOP_K,
+    expand_llm=None
 ):
+    """Hybrid search over the slides.
 
-    if res.get("user_index") is None:
+    One search for an ordinary question. For an Arabic question the model
+    writes a few English phrasings, every phrasing is searched, the hits are
+    merged (best score per slide) and the merged pool is reranked once.
+    """
+
+    index = res.get("user_index")
+
+    if index is None:
         return []
 
-    qd = res["dense_model"].encode(
-        [query],
-        normalize_embeddings=True
-    )[0]
+    reranker = res.get("reranker")
 
-    return library.search(
-        res["user_index"],
+    queries = retrieval.search_queries(
         query,
-        qd,
-        alpha=alpha,
-        top_k=top_k,
-        reranker=res.get("reranker"),
+        english_variants(query, expand_llm)
     )
+
+    if len(queries) == 1:
+
+        qd = res["dense_model"].encode(
+            [query],
+            normalize_embeddings=True
+        )[0]
+
+        return library.search(
+            index,
+            query,
+            qd,
+            alpha=alpha,
+            top_k=top_k,
+            reranker=reranker,
+        )
+
+    pool = max(top_k, RERANK_POOL) if reranker is not None else top_k
+    per_query = []
+
+    for search_text in queries:
+
+        qd = res["dense_model"].encode(
+            [search_text],
+            normalize_embeddings=True
+        )[0]
+
+        per_query.append(
+            library.search(
+                index,
+                search_text,
+                qd,
+                alpha=alpha,
+                top_k=pool,
+                reranker=None,
+            )
+        )
+
+    merged = retrieval.merge_hits(per_query, top_k=pool)
+
+    if reranker is not None and merged:
+        # Rerank against an English phrasing: the cross-encoder is English.
+        anchor = queries[1]
+        scores = reranker.predict(
+            [(anchor, c["text"]) for c in merged]
+        )
+        merged = [merged[i] for i in np.argsort(scores)[::-1]]
+
+    return merged[:top_k]
 
 
 NOT_FOUND_ANSWER = "I don't know based on the lectures."
@@ -550,7 +640,8 @@ def answer_question(
         if "Lectures" in mode:
             chunks = hybrid_search(
                 search_question,
-                res
+                res,
+                expand_llm=explain_llm
             )
 
         st.session_state.web_notice = None
@@ -1377,7 +1468,8 @@ def make_flashcards(
             topic,
             res,
             alpha=ALPHA,
-            top_k=FLASHCARD_TOP_K
+            top_k=FLASHCARD_TOP_K,
+            expand_llm=flashcard_llm
         )
 
         if explain_llm is not None:
@@ -2288,7 +2380,8 @@ def make_quiz(
             topic,
             res,
             alpha=ALPHA,
-            top_k=QUIZ_TOP_K
+            top_k=QUIZ_TOP_K,
+            expand_llm=quiz_llm
         )
 
         if explain_llm is not None:
@@ -5325,7 +5418,7 @@ if st.session_state.question is not None:
 
             with st.container(border=True):
                 st.markdown(f"**{_t['q']}**")
-                st.markdown(generate.generate.fix_math(highlight_citations(_t["a"])))
+                st.markdown(generate.fix_math(highlight_citations(_t["a"])))
 
         st.markdown(
             f"""

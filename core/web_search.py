@@ -15,9 +15,31 @@ from tavily import TavilyClient
 MAX_CONTENT_CHARS = 1200  # keep the LLM prompt small
 
 
+def _tavily_key() -> str:
+    """The Tavily key: st.secrets first (Streamlit Cloud), then the environment.
+
+    Streamlit turns top-level secrets into environment variables too, but not
+    every deployment keeps them top-level, and a key pasted into a nested
+    table only exists in st.secrets. Reading both means Web modes work either
+    way. Streamlit is imported here, not at module level, so the module still
+    imports without it (tests, scripts).
+    """
+
+    try:
+        import streamlit as st
+
+        key = st.secrets.get("TAVILY_API_KEY", "")
+        if key:
+            return key
+    except Exception:
+        pass
+
+    return os.getenv("TAVILY_API_KEY", "")
+
+
 @lru_cache(maxsize=256)
 def _search_cached(query: str, max_results: int):
-    client = TavilyClient(api_key=os.getenv("TAVILY_API_KEY"))
+    client = TavilyClient(api_key=_tavily_key())
     response = client.search(
         query,
         max_results=max_results,
@@ -61,7 +83,7 @@ def web_search(query: str, max_results: int = 4) -> dict:
     if not query:
         return {"results": [], "error": "Empty query."}
 
-    if not os.getenv("TAVILY_API_KEY"):
+    if not _tavily_key():
         return {"results": [], "error": "TAVILY_API_KEY is missing."}
 
     try:

@@ -1,0 +1,7 @@
+# Binary assets: never diff them as text and never convert their line endings.
+*.pdf binary
+*.png binary
+*.webp binary
+*.npy binary
+*.sqlite3 binary
+*.docx binary
