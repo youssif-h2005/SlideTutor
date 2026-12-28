@@ -26,6 +26,7 @@ import html
 import datetime as dt
 import difflib
 import json
+import random
 import time
 import base64
 from pathlib import Path
@@ -44,6 +45,11 @@ from core import generate, llm as llm_providers
 from core import seed, backup, slides, planner, mindmap
 from core import retrieval
 from core import exam as exam_mod
+from core import recording
+from core import scan
+from core import sources
+from core import tutor
+from core import progress as study_progress
 import streamlit.components.v1 as components
 
 
@@ -2439,6 +2445,1181 @@ def find_chunk_in(
     return None
 
 
+# =====================================================================
+# 12d) TUTOR PAGE
+# =====================================================================
+
+TUTOR_DEFAULTS = {
+    "tutor_log": [],
+    "tutor_index": 0,
+    "tutor_tries": 0,
+    "tutor_question": "",
+    "tutor_weak": [],
+    "tutor_done": False,
+    "tutor_started": False,
+}
+
+TUTOR_MODES = ["بالترتيب", "الضعيف بس", "مراجعة مختلطة"]
+
+TUTOR_LANGS = ["عربي", "إنجليزي", "زي إعدادات التطبيق"]
+
+
+def _tutor_language_rule():
+    """One language for the whole session: explanation, question, grading."""
+
+    pick = st.session_state.get("tutor_lang") or TUTOR_LANGS[0]
+
+    if pick == "إنجليزي":
+        return "Write everything in English."
+
+    if pick == "زي إعدادات التطبيق":
+        return language_rule()
+
+    return (
+        "Write everything in Arabic. Keep technical terms, formulas and "
+        "product names in English. Use clear, simple Arabic a student can "
+        "read fast, and never switch to English mid-sentence."
+    )
+
+
+def _tutor_llm_text(llm, prompt):
+    """One plain-text reply from the model, or "" if the call failed."""
+
+    try:
+        reply = llm.invoke(prompt)
+    except Exception:
+        return ""
+
+    return (getattr(reply, "content", "") or "").strip()
+
+
+def _tutor_pick_question(text):
+    """The question the tutor ended its message with, without the label."""
+
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+    if not lines:
+        return ""
+
+    last = lines[-1]
+
+    for prefix in ("سؤال:", "سؤال :", "Question:", "question:"):
+
+        if last.startswith(prefix):
+            return last[len(prefix):].strip()
+
+    return ""
+
+
+def _tutor_reset():
+    for key, value in TUTOR_DEFAULTS.items():
+        st.session_state[key] = (
+            list(value) if isinstance(value, list) else value
+        )
+
+
+def _tutor_finish(explain_llm):
+    """Close the session with what still needs another pass."""
+
+    st.session_state.tutor_done = True
+
+    closing = _tutor_llm_text(
+        explain_llm,
+        tutor.summary_prompt(
+            st.session_state.tutor_weak,
+            _tutor_language_rule(),
+        ),
+    )
+
+    st.session_state.tutor_log.append(
+        {
+            "role": "tutor",
+            "text": closing or "خلصت. راجع السلايدات اللي فوق.",
+        }
+    )
+
+
+def _tutor_advance(explain_llm, pool):
+    """Move to the next slide, or close the session at the end."""
+
+    st.session_state.tutor_index += 1
+    st.session_state.tutor_tries = 0
+
+    if st.session_state.tutor_index >= len(pool):
+        _tutor_finish(explain_llm)
+    else:
+        _tutor_ask(explain_llm, pool, mode="normal")
+
+
+def _tutor_ask(explain_llm, pool, mode="normal"):
+    """Explain the current slide and ask one question about it.
+
+    A slide the model marks as [SKIP] is a title page or course admin, so it
+    is passed over without a word and the session starts on real content.
+    """
+
+    for _attempt in range(4):
+
+        if st.session_state.tutor_index >= len(pool):
+            _tutor_finish(explain_llm)
+            return
+
+        chunk = pool[st.session_state.tutor_index]
+
+        text = _tutor_llm_text(
+            explain_llm,
+            tutor.lesson_prompt(chunk, _tutor_language_rule(), mode=mode),
+        )
+
+        if tutor.is_skip(text):
+            st.session_state.tutor_index += 1
+            st.session_state.tutor_tries = 0
+            continue
+
+        if not text:
+            text = (
+                "مش قادر أشرح السلايد دي دلوقتي. جرّب تاني، أو غيّر الموديل "
+                "من الإعدادات."
+            )
+
+        st.session_state.tutor_question = _tutor_pick_question(text)
+
+        st.session_state.tutor_log.append({"role": "tutor", "text": text})
+
+        return
+
+    st.session_state.tutor_log.append(
+        {
+            "role": "tutor",
+            "text": "مش لاقي محتوى أشرحه في الجزء ده. جرّب محاضرة تانية.",
+        }
+    )
+
+
+def _tutor_note(lecture, page, question, landed):
+    """Remember this slide for the next session."""
+
+    slug = st.session_state.get("active_subject")
+
+    if not slug:
+        return
+
+    data = study_progress.load(library.DATA_DIR, slug)
+
+    if landed:
+        study_progress.mark_done(data, lecture, page)
+    else:
+        study_progress.add_weak(
+            data,
+            lecture,
+            page,
+            question,
+            time.strftime("%Y-%m-%d %H:%M"),
+        )
+
+    study_progress.save(library.DATA_DIR, slug, data)
+
+
+def render_tutor_page(res, explain_llm):
+
+    st.markdown(
+        """
+        <div class="hero">
+          <h1>
+            Study With A <span class="hl">Tutor</span>
+          </h1>
+
+          <p>
+            It explains one slide, asks you a question, grades your own
+            words, and remembers what you got wrong.
+          </p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    index = res.get("user_index")
+
+    if index is None:
+        render_empty_state(
+            ":material/school:",
+            "No slides yet",
+            "Add your PDFs in My Library first, then come back.",
+        )
+        return
+
+    for key, value in TUTOR_DEFAULTS.items():
+        if key not in st.session_state:
+            st.session_state[key] = (
+                list(value) if isinstance(value, list) else value
+            )
+
+    all_chunks = tutor.usable_chunks(index)
+
+    if not all_chunks:
+        render_empty_state(
+            ":material/school:",
+            "No slides to teach",
+            "Your PDFs have no readable text yet.",
+        )
+        return
+
+    slug = st.session_state.get("active_subject")
+    saved = study_progress.load(library.DATA_DIR, slug)
+
+    lecture_names = []
+
+    for chunk in all_chunks:
+        if chunk["lecture"] not in lecture_names:
+            lecture_names.append(chunk["lecture"])
+
+    with st.sidebar:
+
+        st.markdown("---")
+        st.markdown("### Tutor")
+
+        lecture_options = ["(كل المحاضرات)"] + lecture_names
+
+        if st.session_state.get("tutor_lecture") not in lecture_options:
+            st.session_state["tutor_lecture"] = lecture_options[0]
+
+        picked = st.selectbox(
+            "Lecture",
+            lecture_options,
+            key="tutor_lecture",
+        )
+
+        if st.session_state.get("tutor_mode") not in TUTOR_MODES:
+            st.session_state["tutor_mode"] = TUTOR_MODES[0]
+
+        mode = st.selectbox(
+            "نمط المذاكرة",
+            TUTOR_MODES,
+            key="tutor_mode",
+        )
+
+        if st.session_state.get("tutor_lang") not in TUTOR_LANGS:
+            st.session_state["tutor_lang"] = TUTOR_LANGS[0]
+
+        st.selectbox(
+            "لغة الشرح",
+            TUTOR_LANGS,
+            key="tutor_lang",
+        )
+
+        only_lecture = None if picked.startswith("(") else picked
+
+        if mode == "الضعيف بس":
+
+            pool = study_progress.weak_chunks(index, saved, only_lecture)
+
+        elif mode == "مراجعة مختلطة":
+
+            pool = study_progress.weak_chunks(index, saved, None)
+            random.shuffle(pool)
+
+        else:
+
+            pool = tutor.usable_chunks(index, only_lecture)
+
+        pool_key = f"{picked}|{mode}"
+
+        if st.button(
+            "ابدأ من الأول",
+            icon=":material/restart_alt:",
+            width="stretch",
+        ):
+            _tutor_reset()
+            st.session_state["tutor_pool_key"] = pool_key
+            st.rerun()
+
+        if st.session_state.tutor_started and pool:
+
+            done = min(st.session_state.tutor_index, len(pool))
+
+            st.progress(
+                done / len(pool),
+                text=tutor.progress_line(done, len(pool)),
+            )
+
+        if saved["weak"]:
+            st.caption(f"سلايدات ضعيفة محفوظة: {len(saved['weak'])}")
+
+    if not pool:
+
+        if mode == "بالترتيب":
+            return
+
+        render_empty_state(
+            ":material/emoji_events:",
+            "مفيش ضعيف محفوظ",
+            "ذاكر بالترتيب الأول، والسلايدات اللي تغلط فيها هتتحفظ هنا لوحدها.",
+        )
+        return
+
+    if st.session_state.get("tutor_pool_key") != pool_key:
+        st.session_state["tutor_pool_key"] = pool_key
+        _tutor_reset()
+
+    total = len(pool)
+
+    if not st.session_state.tutor_started:
+
+        st.markdown(
+            "هيبدأ بسلايد، يشرحها، ويسألك سؤال عليها. "
+            "اكتب إجابتك بكلامك، وهو هيقولك الناقص، والسلايد اللي تغلط فيها بتتحفظ."
+        )
+
+        if st.button(
+            "ابدأ",
+            type="primary",
+            icon=":material/play_arrow:",
+        ):
+            _tutor_reset()
+            st.session_state.tutor_started = True
+            _tutor_ask(explain_llm, pool, mode="normal")
+            st.rerun()
+
+        return
+
+    answer = None
+
+    if not st.session_state.tutor_done:
+        answer = st.chat_input("اكتب إجابتك هنا...")
+
+    if answer:
+
+        chunk = pool[min(st.session_state.tutor_index, total - 1)]
+
+        st.session_state.tutor_log.append(
+            {"role": "student", "text": answer}
+        )
+
+        grade_text = _tutor_llm_text(
+            explain_llm,
+            tutor.grade_prompt(
+                chunk,
+                st.session_state.tutor_question,
+                answer,
+                _tutor_language_rule(),
+            ),
+        )
+
+        verdict, feedback = tutor.parse_grade(grade_text)
+
+        if not feedback:
+            feedback = "مقدرتش أصحح الإجابة دي. جرّب تاني."
+
+        st.session_state.tutor_log.append(
+            {"role": "tutor", "text": feedback}
+        )
+
+        action = tutor.next_state(
+            verdict,
+            st.session_state.tutor_tries,
+        )
+
+        if action == "retry":
+
+            st.session_state.tutor_tries += 1
+            st.session_state.tutor_weak.append(
+                {
+                    "lecture": chunk["lecture"],
+                    "page": chunk["page"],
+                    "question": st.session_state.tutor_question,
+                }
+            )
+            _tutor_note(
+                chunk["lecture"],
+                chunk["page"],
+                st.session_state.tutor_question,
+                landed=False,
+            )
+            _tutor_ask(explain_llm, pool, mode="simpler")
+
+        else:
+
+            if verdict == "GOOD":
+                _tutor_note(
+                    chunk["lecture"],
+                    chunk["page"],
+                    st.session_state.tutor_question,
+                    landed=True,
+                )
+
+            _tutor_advance(explain_llm, pool)
+
+    for message in st.session_state.tutor_log:
+
+        with st.chat_message(
+            "assistant" if message["role"] == "tutor" else "user"
+        ):
+            st.markdown(
+                generate.fix_math(
+                    highlight_citations(message["text"])
+                )
+            )
+
+    if st.session_state.tutor_done:
+
+        st.success("خلصت المحاضرة.", icon=":material/check_circle:")
+
+        if st.button(
+            "ابدأ من الأول",
+            icon=":material/restart_alt:",
+        ):
+            _tutor_reset()
+            st.rerun()
+
+    else:
+
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+
+            if st.button(
+                "اشرحها أبسط",
+                icon=":material/child_care:",
+                width="stretch",
+            ):
+                _tutor_ask(explain_llm, pool, mode="simpler")
+                st.rerun()
+
+        with col2:
+
+            if st.button(
+                "اشرحها أعمق",
+                icon=":material/unfold_more:",
+                width="stretch",
+            ):
+                _tutor_ask(explain_llm, pool, mode="deeper")
+                st.rerun()
+
+        with col3:
+
+            if st.button(
+                "عدّي السلايد",
+                icon=":material/skip_next:",
+                width="stretch",
+            ):
+                _tutor_advance(explain_llm, pool)
+                st.rerun()
+
+
+# =====================================================================
+# 12f) RECORDINGS PAGE
+# =====================================================================
+
+def _recording_dir(slug):
+    folder = library.DATA_DIR / slug / "recordings"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _groq_key():
+    """The Groq key, from the app, st.secrets or .env."""
+
+    provider, _model, _key, _note = current_llm_config()
+
+    if provider.startswith("Groq"):
+
+        typed = st.session_state.get("llm_key")
+
+        if typed:
+            return typed
+
+    return _secret("GROQ_API_KEY")
+
+
+def _write_up(explain_llm, kind, transcript):
+    """Turn a transcript into a script or notes, in parts if it is long."""
+
+    parts = recording.split_for_llm(transcript)
+
+    if not parts:
+        return ""
+
+    pieces = []
+
+    for number, part in enumerate(parts, start=1):
+
+        piece = _tutor_llm_text(
+            explain_llm,
+            recording.part_prompt(
+                kind, part, number, len(parts), language_rule()
+            ),
+        )
+
+        if piece:
+            pieces.append(piece)
+
+    if not pieces:
+        return ""
+
+    if len(pieces) == 1:
+        return pieces[0]
+
+    return _tutor_llm_text(
+        explain_llm,
+        recording.merge_prompt(kind, pieces, language_rule()),
+    )
+
+
+def render_recordings_page(res, explain_llm):
+
+    st.markdown(
+        """
+        <div class="hero">
+          <h1>
+            Lecture <span class="hl">Recordings</span>
+          </h1>
+
+          <p>
+            Drop the audio of a lecture. It writes the transcript, a script
+            and study notes, and adds all three to this subject.
+          </p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    slug = st.session_state.get("active_subject")
+
+    if not slug:
+        render_empty_state(
+            ":material/mic:",
+            "Pick a subject first",
+            "Open My Library, choose the subject, then come back here.",
+        )
+        return
+
+    if explain_llm is None:
+        show_key_needed()
+        return
+
+    key = _groq_key()
+
+    if not key:
+        st.warning(
+            "التفريغ محتاج مفتاح Groq. حطه في الإعدادات، وهو مجاني.",
+            icon=":material/key:",
+        )
+
+    uploaded = st.file_uploader(
+        "تسجيل المحاضرة",
+        type=[ext.lstrip(".") for ext in recording.AUDIO_EXTS],
+        help=f"الحد {recording.MAX_AUDIO_MB} ميجا للملف.",
+    )
+
+    default_lecture = ""
+
+    if uploaded is not None:
+        default_lecture = Path(uploaded.name).stem.replace("_", " ").strip()
+
+    lecture = st.text_input(
+        "اسم المحاضرة",
+        value=default_lecture,
+        key="rec_lecture",
+    )
+
+    write_up = st.checkbox(
+        "طلع اسكريبت وملاحظات بعد التفريغ",
+        value=True,
+        key="rec_write_up",
+    )
+
+    start = st.button(
+        "ابدأ",
+        type="primary",
+        icon=":material/play_arrow:",
+        disabled=(uploaded is None or not key),
+    )
+
+    if start and uploaded is not None:
+
+        data = uploaded.getvalue()
+        name = Path(uploaded.name).name
+        stem = Path(name).stem
+        lecture = (lecture or stem).strip()
+
+        with st.spinner("بفرّغ التسجيل..."):
+
+            try:
+                result = recording.transcribe(data, name, key)
+            except recording.RecordingError as exc:
+                st.error(str(exc))
+                return
+            except Exception as exc:
+                st.error(f"حصل خطأ في التفريغ: {exc}")
+                return
+
+        chunks = recording.transcript_chunks(
+            result["segments"], lecture, name, stem
+        )
+
+        with st.spinner("بضيف النص على محتوى المحاضرة..."):
+
+            try:
+                library.add_recording(
+                    slug, name, lecture, chunks, encode_for_library
+                )
+            except Exception as exc:
+                st.error(f"مش قادر أضيف النص للموضوع: {exc}")
+                return
+
+        script = ""
+        notes = ""
+
+        if write_up:
+
+            with st.spinner("بكتب الاسكريبت..."):
+                script = _write_up(explain_llm, "script", result["text"])
+
+            with st.spinner("بكتب الملاحظات..."):
+                notes = _write_up(explain_llm, "notes", result["text"])
+
+            extra = []
+
+            if script:
+                extra += recording.text_chunks(
+                    script, f"{lecture} · اسكريبت", name, stem, "script"
+                )
+
+            if notes:
+                extra += recording.text_chunks(
+                    notes, f"{lecture} · ملاحظات", name, stem, "notes"
+                )
+
+            if extra:
+
+                with st.spinner("بضيف الاسكريبت والملاحظات..."):
+
+                    try:
+                        library.add_recording(
+                            slug, name, lecture, extra, encode_for_library
+                        )
+                    except Exception as exc:
+                        st.warning(f"النص اتسجل، بس الاسكريبت ما اتضافش: {exc}")
+
+        payload = {
+            "file": name,
+            "lecture": lecture,
+            "added": time.strftime("%Y-%m-%d %H:%M"),
+            "duration": result["duration"],
+            "segments": result["segments"],
+            "transcript": result["text"],
+            "script": script,
+            "notes": notes,
+        }
+
+        try:
+            with open(_recording_dir(slug) / f"{stem}.json", "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+        except OSError:
+            pass
+
+        st.session_state["rec_last"] = payload
+        st.success("خلص. النص والاسكريبت والملاحظات بقوا جزء من المحاضرة.")
+
+    payload = st.session_state.get("rec_last")
+
+    if payload:
+
+        st.markdown("---")
+
+        st.caption(
+            f"{payload['lecture']} · {recording.minute_label(payload['duration'])}"
+        )
+
+        tabs = st.tabs(["الملاحظات", "الاسكريبت", "النص"])
+
+        with tabs[0]:
+
+            if payload.get("notes"):
+                st.markdown(generate.fix_math(payload["notes"]))
+                st.download_button(
+                    "نزّل الملاحظات",
+                    payload["notes"],
+                    file_name=f"{payload['lecture']}-notes.md",
+                    mime="text/markdown",
+                    icon=":material/download:",
+                )
+            else:
+                st.caption("مفيش ملاحظات.")
+
+        with tabs[1]:
+
+            if payload.get("script"):
+                st.markdown(generate.fix_math(payload["script"]))
+                st.download_button(
+                    "نزّل الاسكريبت",
+                    payload["script"],
+                    file_name=f"{payload['lecture']}-script.md",
+                    mime="text/markdown",
+                    icon=":material/download:",
+                )
+            else:
+                st.caption("مفيش اسكريبت.")
+
+        with tabs[2]:
+
+            st.markdown(payload.get("transcript", ""))
+            st.download_button(
+                "نزّل النص",
+                payload.get("transcript", ""),
+                file_name=f"{payload['lecture']}-transcript.txt",
+                mime="text/plain",
+                icon=":material/download:",
+            )
+
+
+# =====================================================================
+# 12h) SCAN PAGE
+# =====================================================================
+
+OCR_MODEL = "gemini-3.8-flash"
+OCR_PROVIDER = "Google Gemini (free)"
+
+
+def _vision_llm():
+    """A model that can read an image. Returns (llm, error_message)."""
+
+    info = llm_providers.PROVIDERS.get(OCR_PROVIDER)
+
+    if not info:
+        return None, "موديل الصور مش متاح في الإعدادات."
+
+    key = None
+    provider, _model, typed, _note = current_llm_config()
+
+    if provider.startswith("Google") and typed:
+        key = typed
+
+    if not key:
+        key = _secret(info["key_name"])
+
+    if not key:
+        return None, (
+            "قراءة الصور محتاجة مفتاح Gemini، وهو مجاني: "
+            "aistudio.google.com/apikey ثم حطه في الإعدادات."
+        )
+
+    try:
+        return llm_providers.make_llm(OCR_PROVIDER, OCR_MODEL, key), None
+    except Exception as exc:
+        return None, f"مش قادر أجهز موديل الصور: {exc}"
+
+
+def _ocr_page(llm, png_bytes):
+    """Text of one page image, or ("", error)."""
+
+    try:
+        reply = llm.invoke(scan.image_message(png_bytes))
+    except Exception as exc:
+        return "", f"فشل قراءة صفحة: {exc}"
+
+    return (getattr(reply, "content", "") or "").strip(), None
+
+
+def render_scan_page(res, explain_llm):
+
+    st.markdown(
+        """
+        <div class="hero">
+          <h1>
+            Read <span class="hl">Handwriting</span>
+          </h1>
+
+          <p>
+            A photo of a page or a scanned PDF becomes text, Arabic and
+            English, and joins the subject you are studying.
+          </p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    slug = st.session_state.get("active_subject")
+
+    if not slug:
+        render_empty_state(
+            ":material/document_scanner:",
+            "Pick a subject first",
+            "Open My Library, choose the subject, then come back here.",
+        )
+        return
+
+    llm, problem = _vision_llm()
+
+    if problem:
+        st.warning(problem, icon=":material/key:")
+
+    uploaded = st.file_uploader(
+        "صورة أو PDF ممسوح",
+        type=["pdf", "png", "jpg", "jpeg", "webp"],
+    )
+
+    default_name = ""
+
+    if uploaded is not None:
+        default_name = Path(uploaded.name).stem.replace("_", " ").strip()
+
+    lecture = st.text_input(
+        "اسم المحاضرة أو الورقة",
+        value=default_name,
+        key="scan_lecture",
+    )
+
+    read_now = st.button(
+        "اقرأ الصفحات",
+        type="primary",
+        icon=":material/document_scanner:",
+        disabled=(uploaded is None or llm is None),
+    )
+
+    if read_now and uploaded is not None:
+
+        data = uploaded.getvalue()
+        name = Path(uploaded.name).name
+
+        if scan.is_pdf(name, data):
+
+            try:
+                pages = scan.pdf_pages_to_png(data)
+            except scan.ScanError as exc:
+                st.error(str(exc))
+                return
+
+        else:
+
+            pages = [data]
+
+        texts = []
+        problems = []
+
+        with st.spinner(f"بقرا {len(pages)} صفحة..."):
+
+            for number, png in enumerate(pages, start=1):
+
+                text, error = _ocr_page(llm, png)
+
+                if error:
+                    problems.append(f"صفحة {number}: {error}")
+
+                texts.append(text)
+
+        if problems:
+            st.warning(" / ".join(problems[:3]))
+
+        st.session_state["scan_pages"] = texts
+        st.session_state["scan_name"] = name
+        st.session_state["scan_lecture_name"] = lecture or Path(name).stem
+
+    texts = st.session_state.get("scan_pages")
+
+    if texts:
+
+        st.markdown("---")
+        st.markdown("راجع النص وصحح الكلمات الناقصة قبل ما يتحفظ.")
+
+        edited = []
+
+        for number, text in enumerate(texts, start=1):
+
+            edited.append(
+                st.text_area(
+                    f"صفحة {number}",
+                    value=text,
+                    height=180,
+                    key=f"scan_page_{number}",
+                )
+            )
+
+        if st.button(
+            "أضف للمحتوى",
+            type="primary",
+            icon=":material/library_add:",
+        ):
+
+            name = st.session_state.get("scan_name", "scan")
+            title = st.session_state.get("scan_lecture_name", "scan")
+            stem = Path(name).stem
+
+            chunks = scan.pages_to_chunks(edited, title, name, stem)
+
+            if not chunks:
+                st.warning("مفيش نص كفاية في الصفحات دي.")
+                return
+
+            try:
+                library.add_recording(
+                    slug, name, title, chunks, encode_for_library
+                )
+            except Exception as exc:
+                st.error(f"مش قادر أضيف الصفحات: {exc}")
+                return
+
+            st.success(f"اتضاف {len(chunks)} صفحة لمحتوى الموضوع.")
+            st.session_state.pop("scan_pages", None)
+
+
+# =====================================================================
+# 12j) SOURCES PAGE
+# =====================================================================
+
+def render_sources_page(res, explain_llm):
+
+    st.markdown(
+        """
+        <div class="hero">
+          <h1>
+            Study <span class="hl">Sources</span>
+          </h1>
+
+          <p>
+            The same topic, explained by the sites that teach it properly,
+            not by whatever comes first in a search.
+          </p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    default_topic = (
+        st.session_state.get("tutor_question")
+        or st.session_state.get("question")
+        or ""
+    )
+
+    topic = st.text_input(
+        "الموضوع",
+        value=default_topic,
+        key="sources_topic",
+        placeholder="مثال: gradient descent",
+    )
+
+    categories = ["(تلقائي)"] + list(sources.TRUSTED.keys())
+
+    if st.session_state.get("sources_category") not in categories:
+        st.session_state["sources_category"] = categories[0]
+
+    picked = st.selectbox(
+        "نوع المحتوى",
+        categories,
+        key="sources_category",
+        help="سيبها تلقائي وهو هيختار المواقع المناسبة للموضوع.",
+    )
+
+    category = None if picked == categories[0] else picked
+
+    guess = category or sources.detect_category(topic)
+
+    st.caption("هيدوّر في: " + "، ".join(sources.domains_for(guess)))
+
+    if st.button(
+        "هات مصادر",
+        type="primary",
+        icon=":material/public:",
+        disabled=not topic.strip(),
+    ):
+
+        with st.spinner("بدوّر في المواقع الموثوقة..."):
+
+            found = sources.study_links(topic, category)
+
+        st.session_state["sources_links"] = found
+
+    found = st.session_state.get("sources_links")
+
+    if not found:
+        return
+
+    if found.get("error"):
+        st.info(found["error"], icon=":material/info:")
+        return
+
+    st.markdown("---")
+
+    for link in found["links"]:
+
+        st.markdown(f"**{link['title']}**")
+
+        if link.get("summary"):
+            st.caption(link["summary"])
+
+        st.link_button(
+            link["domain"],
+            link["url"],
+            icon=":material/open_in_new:",
+        )
+
+
+# =====================================================================
+# 12l) HEALTH PAGE
+# =====================================================================
+
+def _health_row(rows, name, ok, detail=""):
+    rows.append({"name": name, "ok": bool(ok), "detail": str(detail)[:200]})
+
+
+def render_health_page(res, explain_llm):
+
+    st.markdown(
+        """
+        <div class="hero">
+          <h1>
+            Check <span class="hl">Everything</span>
+          </h1>
+
+          <p>
+            One page that tries every part of the app and says what works
+            and what does not.
+          </p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    if not st.button(
+        "شغّل الفحص",
+        type="primary",
+        icon=":material/play_arrow:",
+    ):
+
+        st.caption(
+            "بيختبر الموديل، الفهرس، ومفاتيح Groq و Tavily و Gemini. "
+            "بياخد حوالي 15 ثانية."
+        )
+        return
+
+    rows = []
+
+    # ---- the search model ----
+    try:
+        model = res.get("dense_model")
+        dim = model.get_sentence_embedding_dimension()
+        _health_row(rows, "موديل البحث", True, f"شغال، {dim} بعد")
+    except Exception as exc:
+        _health_row(rows, "موديل البحث", False, exc)
+
+    # ---- the index ----
+    index = res.get("user_index")
+
+    if index is None:
+        _health_row(rows, "فهرس المحاضرات", False, "مفيش مادة مختارة أو مفيهاش سلايدات")
+    else:
+        lectures = {c["lecture"] for c in index["chunks"]}
+        _health_row(
+            rows,
+            "فهرس المحاضرات",
+            True,
+            f"{len(index['chunks'])} جزء في {len(lectures)} محاضرة",
+        )
+
+    # ---- the reranker ----
+    try:
+        _health_row(
+            rows,
+            "إعادة الترتيب (reranker)",
+            res.get("reranker") is not None,
+            "شغال" if res.get("reranker") is not None else "مقفول من الإعدادات أو مش متحمل",
+        )
+    except Exception as exc:
+        _health_row(rows, "إعادة الترتيب (reranker)", False, exc)
+
+    # ---- the language model ----
+    provider, model_name, key, note = current_llm_config()
+
+    if not key:
+        _health_row(rows, "موديل الشرح", False, "مفيش مفتاح")
+    elif explain_llm is None:
+        _health_row(rows, "موديل الشرح", False, "الموديل مش متحمل")
+    else:
+        try:
+            reply = explain_llm.invoke("Reply with the single word: OK")
+            text = (getattr(reply, "content", "") or "").strip()
+            _health_row(rows, "موديل الشرح", "OK" in text.upper(), f"{provider} · {model_name} · {text[:40]}")
+        except Exception as exc:
+            _health_row(rows, "موديل الشرح", False, f"{provider} · {exc}")
+
+    # ---- keys ----
+    _health_row(
+        rows,
+        "مفتاح Groq (التفريغ)",
+        bool(_groq_key()),
+        "موجود" if _groq_key() else "ناقص، التفريغ مش هيشتغل",
+    )
+
+    gemini_key = _secret("GEMINI_API_KEY")
+    _health_row(
+        rows,
+        "مفتاح Gemini (قراءة الصور)",
+        bool(gemini_key),
+        "موجود" if gemini_key else "ناقص، صفحة Scan مش هتشتغل",
+    )
+
+    _health_row(
+        rows,
+        "مفتاح Tavily (البحث)",
+        bool(_secret("TAVILY_API_KEY")),
+        "موجود" if _secret("TAVILY_API_KEY") else "ناقص، صفحة Sources مش هتشتغل",
+    )
+
+    # ---- web search, live ----
+    try:
+        probe = sources.study_links("what is a variable", None, 2)
+        _health_row(
+            rows,
+            "البحث في المواقع الموثوقة",
+            not probe.get("error"),
+            probe.get("error") or f"{len(probe['links'])} نتيجة",
+        )
+    except Exception as exc:
+        _health_row(rows, "البحث في المواقع الموثوقة", False, exc)
+
+    # ---- writing to disk ----
+    try:
+        slug = st.session_state.get("active_subject")
+        if slug:
+            study_progress.save(library.DATA_DIR, slug, study_progress.load(library.DATA_DIR, slug))
+            _health_row(rows, "الكتابة على القرص", True, "شغالة")
+        else:
+            _health_row(rows, "الكتابة على القرص", True, "مفيش مادة مختارة، اتخطى")
+    except Exception as exc:
+        _health_row(rows, "الكتابة على القرص", False, exc)
+
+    # ---- report ----
+    st.markdown("---")
+
+    for row in rows:
+
+        line = f"**{row['name']}**: {row['detail']}"
+
+        if row["ok"]:
+            st.success(line, icon=":material/check_circle:")
+        else:
+            st.error(line, icon=":material/cancel:")
+
+    ok_count = sum(1 for row in rows if row["ok"])
+
+    st.markdown(f"**{ok_count} من {len(rows)}** شغال.")
+
+    report = "\n".join(
+        f"{'OK  ' if row['ok'] else 'FAIL'} | {row['name']} | {row['detail']}"
+        for row in rows
+    )
+
+    st.download_button(
+        "نزّل التقرير",
+        report,
+        file_name="health-report.txt",
+        mime="text/plain",
+        icon=":material/download:",
+    )
+
+    with st.expander("انسخ التقرير من هنا"):
+        st.code(report, language="text")
+
 def render_quiz_page(
     res,
     quiz_llm,
@@ -3354,6 +4535,11 @@ if st.session_state.pending_page is not None:
     st.session_state.pending_page = None
 
 NAV_PAGES = [
+    "Tutor",
+    "Recordings",
+    "Scan",
+    "Sources",
+    "Health",
     "Explain Topic",
     "Quiz",
     "Exam",
@@ -3369,6 +4555,11 @@ NAV_PAGES = [
 ]
 
 NAV_ICONS = {
+    "Health": ":material/health_and_safety:",
+    "Sources": ":material/public:",
+    "Scan": ":material/document_scanner:",
+    "Recordings": ":material/mic:",
+    "Tutor": ":material/psychology:",
     "Explain Topic": ":material/lightbulb:",
     "Quiz": ":material/quiz:",
     "Exam": ":material/fact_check:",
@@ -5224,6 +6415,66 @@ if page == "Flashcards":
 
 
 # =====================================================================
+# 12e) TUTOR PAGE
+# =====================================================================
+
+if page == "Tutor":
+
+    if explain_llm is None:
+
+        show_key_needed()
+        st.stop()
+
+    render_tutor_page(res, explain_llm)
+
+    st.stop()
+
+
+# =====================================================================
+# 12g) RECORDINGS PAGE
+# =====================================================================
+
+if page == "Recordings":
+
+    render_recordings_page(res, explain_llm)
+
+    st.stop()
+
+
+# =====================================================================
+# 12i) SCAN PAGE
+# =====================================================================
+
+if page == "Scan":
+
+    render_scan_page(res, explain_llm)
+
+    st.stop()
+
+
+# =====================================================================
+# 12k) SOURCES PAGE
+# =====================================================================
+
+if page == "Sources":
+
+    render_sources_page(res, explain_llm)
+
+    st.stop()
+
+
+# =====================================================================
+# 12m) HEALTH PAGE
+# =====================================================================
+
+if page == "Health":
+
+    render_health_page(res, explain_llm)
+
+    st.stop()
+
+
+# =====================================================================
 # 12c) SUMMARIES / REFERENCE / ROADMAP PAGES
 # =====================================================================
 
@@ -5485,30 +6736,31 @@ if st.session_state.question is not None:
                     unsafe_allow_html=True
                 )
 
-                concept_cols = st.columns(
-                    len(st.session_state.related_concepts)
-                )
+                concepts = st.session_state.related_concepts
 
-                for col, concept in zip(
-                    concept_cols,
-                    st.session_state.related_concepts
-                ):
+                for row_start in range(0, len(concepts), 3):
 
-                    if col.button(
-                        f"{concept}",
-                    icon=":material/chevron_right:",
-                        key=f"concept_{concept}",
-                        width="stretch"
-                    ):
+                    row = concepts[row_start:row_start + 3]
 
-                        if answer_question(
-                            concept,
-                            res,
-                            explain_llm,
-                            related_llm
+                    concept_cols = st.columns(3)
+
+                    for col, concept in zip(concept_cols, row):
+
+                        if col.button(
+                            f"{concept}",
+                            icon=":material/chevron_right:",
+                            key=f"concept_{concept}",
+                            width="stretch"
                         ):
 
-                            st.rerun()
+                            if answer_question(
+                                concept,
+                                res,
+                                explain_llm,
+                                related_llm
+                            ):
+
+                                st.rerun()
 
             # ---------------------------------------------------
             # Jump straight into a quiz or flashcards on this
