@@ -9,7 +9,12 @@ study plan built from your own results. It answers in English or Arabic.
 
 ![Home screen of SlideTutor](assets/screenshot_home.png)
 
-SlideTutor is an independent final-year project by **[Youssif Elkomy](https://github.com/youssif-h2005)**.
+SlideTutor started as a three-person graduation project, built with **Kareem Mostafa** and
+**Basmala Mohamed**. This repository is Youssif Elkomy's own continued version of it: the RAG
+work, the tutor, recordings, scanning and the deployment were built on top of that shared
+starting point.
+
+SlideTutor is an independent project by **[Youssif Elkomy](https://github.com/youssif-h2005)**.
 It is a personal project: it is not affiliated with, endorsed by, or sponsored by Huawei, NTI,
 or any course it has been used with. The only course material in this repository is the sample
 lecture in `data/`, which was written for the project and is released under CC BY 4.0.
