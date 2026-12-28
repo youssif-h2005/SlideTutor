@@ -1,4 +1,8 @@
-"""Bank evaluation: the RAG answers the real HCIA question bank.
+"""Bank evaluation: the RAG answers a labelled exam question bank.
+
+The question bank, its answer key and the course page index are course material and
+are deliberately not in this repository. Drop your own pages.json and
+question_bank.json here to run it; without them the script exits cleanly.
 
 Run with any provider key, for example:
 
@@ -6,8 +10,6 @@ Run with any provider key, for example:
     python eval_bank.py --provider "Google Gemini (free)" --model gemini-4-hydrogen
 
 Prints correct / wrong / not-in-lectures and writes eval_results.json.
-Compare with the baseline in bank_eval_results.json:
-76 correct (58.9%), 9 wrong (7.0%), 44 not in lectures (34.1%) of 129.
 """
 
 import argparse
@@ -119,6 +121,10 @@ Reply in JSON only, like this:
 
 
 def main():
+    missing = [q.name for q in (PAGES_JSON, BANK_JSON) if not q.exists()]
+    if missing:
+        print("Not in this checkout: " + ", ".join(missing) + ". This script needs a course page index and a labelled question bank; add your own to run it. Skipping.")
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("--provider", default="Groq (free)",
                     choices=list(llm_providers.PROVIDERS))

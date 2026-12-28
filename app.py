@@ -1,5 +1,5 @@
 """
-HCIA-AI Study Assistant (Streamlit app).
+SlideTutor (Streamlit app).
 
 Pages (sidebar):
     Explain Topic - answers from your slides, the web, the AI, or a mix
@@ -79,7 +79,7 @@ EXAMPLE_QUESTIONS = [
 
 
 st.set_page_config(
-    page_title="Study Assistant",
+    page_title="SlideTutor",
     page_icon=":material/school:",
     layout="wide",
 )
@@ -104,7 +104,7 @@ def load_resources():
         dense_model = SentenceTransformer(MODEL_NAME)
 
     # The question bank doubles as the style reference for new quizzes
-    # (few-shot examples of the HCIA-AI exam style, content-free).
+    # (few-shot examples of an exam question style, content-free).
     bank = []
     bank_vectors = np.zeros((0, 1), dtype=np.float32)
 
