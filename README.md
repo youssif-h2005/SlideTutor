@@ -5,7 +5,7 @@ answer grounded in the slides with the page it came from, then test yourself wit
 a timed exam, flashcards with spaced repetition, summaries, a reference of key terms and a
 study plan built from your own results. It answers in English or Arabic.
 
-**Live demo:** https://hcia-ai-study-assistant-bnjr4krss9dayf2jktd973.streamlit.app/
+**Live demo:** https://slidetutor-yk.streamlit.app/
 
 ![Home screen of SlideTutor](assets/screenshot_home.png)
 
