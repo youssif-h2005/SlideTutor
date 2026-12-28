@@ -1,0 +1,18 @@
+[
+  {"question": "How does max pooling with a 2x2 window and stride 2 shrink a feature map, and why is it used?", "lecture": "intro to CV & CNN", "page": 48},
+  {"question": "Why does batch normalization keep activations well scaled, and what do gamma and beta do?", "lecture": "DeepLearning", "page": 80},
+  {"question": "What makes a point a core point in DBSCAN?", "lecture": "DBSCAN", "page": 5},
+  {"question": "How does self-attention let the word he refer back to the boy in a sentence?", "lecture": "Attention & transformers", "page": 10},
+  {"question": "What are the two flavours of Word2Vec and what does each one predict?", "lecture": "Word Embedding", "page": 17},
+  {"question": "What is z-score standardization and what mean and standard deviation does it produce?", "lecture": "Feature Scaling", "page": 7},
+  {"question": "Which function turns any real number into a probability between zero and one?", "lecture": "Logistic Regression", "page": 5},
+  {"question": "How does lemmatization reduce words to a base form using a dictionary?", "lecture": "NLP - Text preprocessing", "page": 56},
+  {"question": "How does the forward diffusion process corrupt a clean image?", "lecture": "Generative AI & Diffusion models", "page": 16},
+  {"question": "Why can 95 percent accuracy be useless on an imbalanced dataset?", "lecture": "Imbalanced Data", "page": 4},
+  {"question": "What does SMOTE do instead of copying minority points?", "lecture": "Imbalanced Data", "page": 9},
+  {"question": "What is bagging and how does it reduce variance?", "lecture": "decision tree & ensemble learning & random forest", "page": 31},
+  {"question": "How does gradient boosting combine weak learners stage by stage?", "lecture": "decision tree & ensemble learning", "page": 76},
+  {"question": "How does hierarchical clustering merge the two closest clusters?", "lecture": "Hierarchical Clustering", "page": 7},
+  {"question": "What is fixed-size chunking and what does chunk overlap do?", "lecture": "RAG", "page": 5},
+  {"question": "Which vector databases are compared for RAG, and what kind of tool is FAISS?", "lecture": "RAG", "page": 22}
+]

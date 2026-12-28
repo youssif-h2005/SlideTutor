@@ -16,6 +16,9 @@ pypdf==6.19.0
 pymupdf==1.28.2
 pandas==3.0.6
 
+# ---------- Tests only (CI runs the test scripts and the retrieval eval) ----------
+reportlab==5.2.0
+
 # ---------- Notebook only (Study_Assistant_Pipeline.ipynb) ----------
 # Install these by hand if you rebuild the index or the evaluations:
 #   chromadb==1.5.9   (rag_db/ was created with this version)

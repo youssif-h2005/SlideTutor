@@ -11,5 +11,9 @@ user_data/
 
 *.bak_*
 patch_*.py
+*.patch
+*.patch.txt
+*.diff
+apply_p*.py
 New Text Document*.md
 project_summary.txt
