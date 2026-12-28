@@ -16,8 +16,12 @@ pypdf==6.19.0
 pymupdf==1.28.2
 pandas==3.0.6
 
-# ---------- Tests only (CI runs the test scripts and the retrieval eval) ----------
-reportlab==5.2.0
+# ---------- Tests only ----------
+# The test scripts need reportlab (to build a PDF fixture). It is deliberately
+# NOT pinned here: reportlab 5.2 needs pillow>=13 and streamlit 1.64 needs
+# pillow<13, so putting both in one requirements file makes it unsatisfiable.
+# CI installs it in its own step; install it locally with:
+#   pip install reportlab
 
 # ---------- Notebook only (Study_Assistant_Pipeline.ipynb) ----------
 # Install these by hand if you rebuild the index or the evaluations:
