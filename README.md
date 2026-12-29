@@ -92,9 +92,10 @@ Measured during development on a 24-question hand-labelled set: retrieval **Hit@
 hybrid, **88% with the reranker** (paraphrased questions 69% → 77%).
 
 That labelled set points at a private course index and is not in this repository, so the
-number is reported rather than reproducible here. What CI does run is
-`eval_retrieval.py`, which searches the sample lecture when a labelled set for it is present
-and skips cleanly when it is not.
+number is reported rather than reproducible here. CI runs the same eval on the sample
+lecture instead (`--corpus sample`, 12 slides, 12 labelled questions): **Hit@3 100%, Hit@1
+83%** with the keyword half alone, held to a floor of 90% so a change that breaks retrieval
+fails the build. With `pages.json` present, `--corpus course` scores the private set.
 
 ## Run it locally
 
@@ -130,15 +131,14 @@ progress, chat history) and restore it later.
 
 ```
 pip install numpy scikit-learn pypdf pymupdf tavily-python python-dotenv reportlab
-python tests/test_answer_modes.py
-python tests/test_chat.py
-python tests/test_exam_tools.py
-python tests/test_seed_backup.py
-python tests/test_retrieval.py
-python eval_retrieval.py --mode tfidf --floor 0.75   # skips when pages.json is absent
+for f in tests/test_*.py; do python "$f"; done
+python eval_retrieval.py --mode tfidf --corpus sample --require-corpus --floor 0.9
 ```
 
-`.github/workflows/tests.yml` runs all of the above on every push and pull request.
+`.github/workflows/tests.yml` runs every `tests/test_*.py` and the retrieval gate on every
+push and pull request. The gate is real: the sample lecture is committed, so the corpus is
+always there, and `--require-corpus` turns a missing corpus into an error instead of a
+silent pass. `--corpus course` scores the private set when `pages.json` is present.
 
 ## Project layout
 
@@ -149,7 +149,7 @@ assets/                         theme, screenshots
 data/Sample Lecture/            one CC BY 4.0 sample lecture so the app is never empty
 .streamlit/config.toml          theme
 .streamlit/secrets.toml.example the keys to fill in
-eval_retrieval.py               retrieval eval (skips without a labelled set)
+eval_retrieval.py               retrieval eval (sample lecture in CI, course set locally)
 tests/                          unit tests
 ```
 

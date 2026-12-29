@@ -49,8 +49,10 @@ from core import recording
 from core import scan
 from core import sources
 from core import tutor
+from core import ui_html
 from core import progress as study_progress
 from core import tenant
+from core.subject_state import TUTOR_STATE, reset_subject_state
 import streamlit.components.v1 as components
 
 
@@ -399,13 +401,22 @@ NOT_FOUND_ANSWER = "I don't know based on the lectures."
 
 
 def is_not_in_lectures(answer):
+    """Did the answer say the slides do not have this?
+
+    A plain "Lectures only" answer starts with NOT_FOUND_ANSWER. A sectioned
+    answer (Lectures + Web, Lectures + Web + AI) never starts that way, so
+    its "From your slides" part is what says the slides miss the topic.
+    """
 
     text = (
-        answer
+        (answer or "")
         .strip()
         .lower()
         .replace("’", "'")
     )
+
+    if generate.slides_part(answer) is not None:
+        return generate.slides_part_missing(answer)
 
     return text.startswith(
         NOT_FOUND_ANSWER.lower().rstrip(".")
@@ -1624,20 +1635,8 @@ def show_flashcard():
         "medium"
     )
 
-    badge_color = (
-        "#e8734a"
-        if importance == "high"
-        else "#8a8a8a"
-    )
-
     st.markdown(
-        f"<div style='display:flex; justify-content:space-between; "
-        f"align-items:center; margin-top:20px; margin-bottom:8px;'>"
-        f"<span style='font-size:13px; opacity:0.7;'>KEY INFO</span>"
-        f"<span style='font-size:11px; font-weight:600; text-transform:uppercase; "
-        f"letter-spacing:0.03em; padding:3px 10px; border-radius:999px; "
-        f"color:white; background:{badge_color};'>{importance}</span>"
-        f"</div>",
+        ui_html.key_info_html(importance),
         unsafe_allow_html=True
     )
 
@@ -2046,13 +2045,7 @@ def top_bar(
 ):
 
     st.markdown(
-        f"<div class='topbar'>"
-        f"<div class='brand'>"
-        f"<span class='logo'>AI</span>"
-        f"<span>Study Assistant</span>"
-        f"</div>"
-        f"<div class='chip'>{n_lectures} lectures · {n_slides} slides</div>"
-        f"</div>",
+        ui_html.brand_html(n_lectures, n_slides),
         unsafe_allow_html=True
     )
 
@@ -2063,26 +2056,8 @@ def task_card(
     floating=False
 ):
 
-    body = "<br>".join(lines)
-
-    css_class = (
-        "task-card floating"
-        if floating
-        else "task-card"
-    )
-
     st.markdown(
-        f"""
-<div class="{css_class}">
-  <div class="task-title">
-    <span>Task</span> {title}
-  </div>
-
-  <div class="task-body">
-    {body}
-  </div>
-</div>
-""",
+        ui_html.task_card_html(title, lines, floating),
         unsafe_allow_html=True
     )
 
@@ -2096,12 +2071,9 @@ def show_sources(chunks):
         for c in chunks:
 
             st.markdown(
-                f"""
-**{c['lecture']} · p.{c['page']}**
-<span class='score'>
-score {c['score']:.2f}
-</span>
-""",
+                ui_html.citation_html(
+                    c["lecture"], c["page"], c.get("score")
+                ),
                 unsafe_allow_html=True
             )
 
@@ -2469,15 +2441,7 @@ def find_chunk_in(
 # 12d) TUTOR PAGE
 # =====================================================================
 
-TUTOR_DEFAULTS = {
-    "tutor_log": [],
-    "tutor_index": 0,
-    "tutor_tries": 0,
-    "tutor_question": "",
-    "tutor_weak": [],
-    "tutor_done": False,
-    "tutor_started": False,
-}
+TUTOR_DEFAULTS = TUTOR_STATE
 
 TUTOR_MODES = ["بالترتيب", "الضعيف بس", "مراجعة مختلطة"]
 
@@ -4372,13 +4336,6 @@ SETTINGS_PAGE = "Settings"
 SUMMARY_PAGE = "Summaries"
 REFERENCE_PAGE = "Reference"
 ROADMAP_PAGE = "Roadmap"
-SUBJECT_RESET_KEYS = {
-    "question": None, "answer": None, "chunks": [], "web_results": [],
-    "related_concepts": [], "concept_edges": [], "quiz": [],
-    "quiz_chunks": [], "quiz_submitted": False, "quiz_chosen": {},
-    "quiz_previous_questions": [], "flashcards": [], "web_notice": None,
-    "flashcard_chunks": [], "flashcard_index": 0,
-}
 
 
 def encode_for_library(texts):
@@ -4470,8 +4427,12 @@ else:
     st.sidebar.caption("Your library is empty. Open My Library to upload your own slides.")
 
 if st.session_state.get("_last_subject") != st.session_state.active_subject:
-    for _k, _v in SUBJECT_RESET_KEYS.items():
-        st.session_state[_k] = _v
+    # Everything built inside the old subject goes with it: an exam, a
+    # scanned page, a recording, the sources list, the slide viewer, the
+    # dashboard advice, the review round, the chat and the tutor session.
+    reset_subject_state(st.session_state)
+    st.session_state.quiz_count = N_QUIZ_QUESTIONS
+    st.session_state.flashcard_count = FLASHCARD_DEFAULT_COUNT
     st.session_state._last_subject = st.session_state.active_subject
 
     _sub = st.session_state.active_subject
@@ -4805,9 +4766,9 @@ if page == "Explain Topic":
             _md_lines.append("")
             _md_lines.append(_t["a"])
             _md_lines.append("")
-        _subject_label = next(
-            (s["name"] for s in library.list_subjects() if s["slug"] == _conv_slug),
-            _conv_slug or "chat",
+        _subject = library.find_subject(_conv_slug)
+        _subject_label = (
+            _subject["name"] if _subject else (_conv_slug or "chat")
         )
         st.sidebar.download_button(
             "Export chat (.md)",
@@ -4916,7 +4877,20 @@ def render_library_page():
         )
         return
 
-    info = next(s for s in library.list_subjects() if s["slug"] == slug)
+    info = library.find_subject(slug)
+
+    if info is None:
+        # It can vanish between the sidebar's own check and this page (a
+        # folder reset on free hosting, a delete in another tab). The sidebar
+        # selector is already instantiated in this run, so its key cannot be
+        # reassigned here; the next run's check points it at a subject that
+        # exists.
+        st.warning(
+            "The subject that was open is gone (it was deleted, or its "
+            "folder was reset). Pick another subject in the sidebar, or "
+            "create a new one above."
+        )
+        return
 
     with st.container(border=True):
         st.subheader(f"Upload to: {info['name']}")
@@ -5022,9 +4996,7 @@ def render_dashboard_page(coach_llm=None):
     import pandas as pd
 
     slug = st.session_state.active_subject
-    name = next(
-        (s["name"] for s in library.list_subjects() if s["slug"] == slug), slug
-    )
+    name = _subject_display_name(slug)
 
     st.title("Dashboard")
     st.caption(f"Subject: {name}")
@@ -5401,9 +5373,7 @@ def render_review_page():
 def render_settings_page():
 
     slug = st.session_state.active_subject
-    name = next(
-        (s["name"] for s in library.list_subjects() if s["slug"] == slug), slug
-    )
+    name = _subject_display_name(slug)
 
     st.title("Settings")
     st.caption(f"These settings belong to the subject: {name}")
@@ -5889,6 +5859,9 @@ def render_planner_page(res, coach_llm=None):
     _progress_slot = st.empty()
 
     changed = False
+    # Rebuilding a plan reuses the same day and task numbers, so the widget
+    # keys carry the plan's own fingerprint: a new plan opens unticked.
+    plan_key = planner.plan_fingerprint(plan)
     for di, day in enumerate(plan["days"]):
         d = dt.date.fromisoformat(day["date"])
         label = d.strftime("%A, %d %b")
@@ -5900,7 +5873,7 @@ def render_planner_page(res, coach_llm=None):
             for ii, item in enumerate(day["items"]):
                 new_val = st.checkbox(
                     item["text"], value=bool(item.get("done")),
-                    key=f"plan_{di}_{ii}",
+                    key=f"plan_{plan_key}_{di}_{ii}",
                 )
                 if new_val != bool(item.get("done")):
                     item["done"] = new_val
@@ -5921,9 +5894,8 @@ def render_planner_page(res, coach_llm=None):
 
 
 def _subject_display_name(slug):
-    return next(
-        (s["name"] for s in library.list_subjects() if s["slug"] == slug), slug
-    )
+    subject = library.find_subject(slug)
+    return subject["name"] if subject else (slug or "this subject")
 
 
 def render_summaries_page(res, coach_llm):
@@ -6165,8 +6137,7 @@ def render_reference_page(res, coach_llm):
 
             with st.container(border=True):
                 st.markdown(
-                    f"**{f['name']}**  "
-                    f"<span class='ref-src'>{f['lecture']}{page}</span>",
+                    ui_html.reference_html(f["name"], f["lecture"], page),
                     unsafe_allow_html=True,
                 )
                 st.markdown(f"$${f['formula']}$$")
@@ -6314,8 +6285,7 @@ def render_reference_page(res, coach_llm):
 
         with st.container(border=True):
             st.markdown(
-                f"**{t['term']}**  "
-                f"<span class='ref-src'>{t['lecture']}{page}</span>",
+                ui_html.reference_html(t["term"], t["lecture"], page),
                 unsafe_allow_html=True,
             )
             st.write(t["definition"])

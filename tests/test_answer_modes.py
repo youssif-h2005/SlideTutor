@@ -99,11 +99,30 @@ def test_verify_citations_keeps_correct():
     assert cleaned == ans and dropped == []
 
 
-def test_verify_citations_keeps_short_lecture_name():
+def test_verify_citations_keeps_shortened_lecture_name():
+    # The model often shortens a long lecture name to its first words.
+    ans = "The definition [Lecture 1 p.4] says so."
+    cleaned, dropped = generate.verify_citations(ans, [
+        {"lecture": "Lecture 1 - Introduction to AI", "page": 4, "text": "x"}])
+    assert cleaned == ans and dropped == []
+
+
+def test_verify_citations_drops_name_that_matches_no_lecture():
+    # A page number that exists somewhere is not proof for a lecture the
+    # model invented: the citation names no retrieved lecture.
     ans = "The definition [L 1 p.4] says so."
     cleaned, dropped = generate.verify_citations(ans, [
         {"lecture": "AI Introduction", "page": 4, "text": "x"}])
-    assert cleaned == ans and dropped == []
+    assert dropped == ["L 1 p.4"]
+    assert "[L 1 p.4]" not in cleaned
+
+
+def test_verify_citations_does_not_lend_lecture_10_pages_to_lecture_1():
+    ans = "Claim [Lecture 1 p.9]."
+    cleaned, dropped = generate.verify_citations(ans, [
+        {"lecture": "Lecture 1", "page": 3, "text": "x"},
+        {"lecture": "Lecture 10", "page": 9, "text": "y"}])
+    assert dropped == ["Lecture 1 p.9"] and "[Lecture 1 p.9]" not in cleaned
 
 
 def test_verify_citations_drops_invented_page():

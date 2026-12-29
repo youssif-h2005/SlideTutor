@@ -22,18 +22,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install numpy scikit-learn pypdf pymupdf tavily-python python-dotenv reportlab
 
+      # Every tests/test_*.py, so a new test file cannot be forgotten here.
       - name: Unit tests
         run: |
-          python tests/test_answer_modes.py
-          python tests/test_chat.py
-          python tests/test_exam_tools.py
-          python tests/test_seed_backup.py
-          python tests/test_retrieval.py
-          python tests/test_new_features.py
-          python tests/test_tenant.py
+          for f in tests/test_*.py; do
+            echo "== $f"
+            python "$f"
+          done
 
-      # Keyword-only retrieval, seconds to run and no model download. It fails
-      # the build if retrieval drops below the floor measured on this set.
-      # The dense + reranker number is measured locally: eval_retrieval.py --mode full
-      - name: Retrieval eval
-        run: python eval_retrieval.py --mode tfidf --floor 0.75
+      # Keyword-only retrieval, seconds to run and no model download. It is a
+      # real gate: the sample lecture in data/ is committed, so the corpus is
+      # always here and --require-corpus makes a missing corpus an error
+      # instead of a silent pass. The course corpus (pages.json) is not in
+      # this repo; run it locally with --corpus course.
+      # The dense + reranker number is measured locally: --mode full
+      - name: Retrieval eval (sample lecture)
+        run: python eval_retrieval.py --mode tfidf --corpus sample --require-corpus --floor 0.9

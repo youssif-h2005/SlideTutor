@@ -335,11 +335,14 @@ def verify_citations(answer, chunks):
     """Drop slide citations that do not match any retrieved chunk.
 
     The model sometimes invents a [Lecture p.N] reference. A citation is
-    kept when its page exists among the retrieved chunks for a matching
-    lecture (the model often shortens lecture names, so a normalized
-    substring check runs both ways); when no lecture matches, it is kept
-    only if the page exists in ANY retrieved chunk. Unverifiable citations
-    are stripped - the sentence stays, the fake reference goes.
+    kept only when a retrieved lecture matches it AND that lecture has the
+    cited page. Matching a lecture name is exact first, then a whole-word
+    containment in either direction (the model often shortens names:
+    "Lecture 1" for "Lecture 1 - Introduction"), and only when exactly one
+    lecture matches - "Lecture 1" must never borrow "Lecture 10"'s pages,
+    and a citation that names no retrieved lecture is not verified by some
+    other lecture having that page number. Unverifiable citations are
+    stripped - the sentence stays, the fake reference goes.
     Returns (cleaned_answer, dropped_citations).
     """
 
@@ -354,23 +357,42 @@ def verify_citations(answer, chunks):
         lec_pages.setdefault(
             norm(c.get("lecture", "")), set()
         ).add(c.get("page"))
-    all_pages = {p for pages in lec_pages.values() for p in pages}
+
+    def says(short, long):
+        """short appears in long as a whole word group."""
+        if not short or not long:
+            return False
+        return re.search(
+            r"(?<!\w)" + re.escape(short) + r"(?!\w)", long
+        ) is not None
 
     def pages_for(cited):
         c = norm(cited)
-        matched = set()
-        for lec, pages in lec_pages.items():
-            if lec and (lec in c or c in lec):
-                matched |= pages
-        return matched
+
+        if not c:
+            return set()
+
+        if c in lec_pages:
+            return lec_pages[c]
+
+        matched = [
+            lec for lec in lec_pages
+            if lec and (says(c, lec) or says(lec, c))
+        ]
+
+        # Two different lectures match the same short name: ambiguous, so
+        # nothing is verified by it.
+        if len(matched) != 1:
+            return set()
+
+        return lec_pages[matched[0]]
 
     dropped = []
 
     def repl(m):
         cited, page = m.group(1), int(m.group(2))
         pages = pages_for(cited)
-        ok = page in pages if pages else page in all_pages
-        if ok:
+        if page in pages:
             return m.group(0)
         dropped.append(f"{cited} p.{page}")
         return ""
@@ -381,6 +403,127 @@ def verify_citations(answer, chunks):
         answer
     )
     return cleaned, dropped
+
+
+# A $...$ or $$...$$ span: the two forms are tried longest first.
+_MATH_SPAN_RE = re.compile(r"\$\$.+?\$\$|\$[^$\n]+?\$", re.S)
+
+# A parenthesised group that contains a LaTeX command: (… \\cmd …)
+_BARE_LATEX_PARENS_RE = re.compile(r"\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)")
+
+
+def _wrap_bare_latex_parens(text):
+    """Wrap a parenthesised LaTeX group in $...$ - but only outside math.
+
+    Inside $...$ or $$...$$ the parentheses belong to the formula (a vector
+    x = (x_1, ..., x_d), a matrix, a binomial), so wrapping them again would
+    split the formula and print raw LaTeX to the student.
+    """
+
+    def wrap(segment):
+        return _BARE_LATEX_PARENS_RE.sub(
+            lambda m: "$(" + m.group(1).strip() + ")$",
+            segment,
+        )
+
+    out = []
+    last = 0
+
+    for match in _MATH_SPAN_RE.finditer(text):
+        out.append(wrap(text[last:match.start()]))
+        out.append(match.group(0))
+        last = match.end()
+
+    out.append(wrap(text[last:]))
+
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------
+# Did the slides part of a combined answer say the slides miss the topic?
+# ---------------------------------------------------------------------
+
+_ANSWER_HEADING_RE = re.compile(
+    r"\*\*\s*(from your slides|from the web|from ai knowledge|"
+    r"beyond the slides)\s*:?\s*\*\*",
+    re.I,
+)
+
+SLIDES_MISSING_MARKERS = (
+    "not in the slides",
+    "not in your slides",
+    "not in the lectures",
+    "not in the provided slides",
+    "not covered",
+    "not mentioned",
+    "do not cover",
+    "does not cover",
+    "don't cover",
+    "doesn't cover",
+    "no information",
+    "no mention",
+    "nothing in the slides",
+    "slides do not",
+    "slides don't",
+    "slides are not",
+    "لا توجد",
+    "غير موجود",
+    "غير مذكور",
+    "مش موجود",
+    "لا تغطي",
+    "لا تذكر",
+    "لا تحتوي",
+)
+
+# The prompt asks for one line under the heading when the slides miss the
+# topic, so a long section that merely mentions "not covered" somewhere is
+# not treated as a miss.
+SLIDES_MISSING_MAX_CHARS = 600
+
+
+def slides_part(answer):
+    """The "From your slides" section of a sectioned answer, or None."""
+
+    text = answer or ""
+    headings = list(_ANSWER_HEADING_RE.finditer(text))
+
+    for index, match in enumerate(headings):
+
+        if not match.group(1).lower().startswith("from your slides"):
+            continue
+
+        end = (
+            headings[index + 1].start()
+            if index + 1 < len(headings)
+            else len(text)
+        )
+
+        return text[match.end():end]
+
+    return None
+
+
+def slides_part_missing(answer):
+    """True when the slides section itself says the slides miss the topic.
+
+    A sectioned answer never starts with "I don't know based on the
+    lectures", so the plain prefix check cannot see a miss in the
+    Lectures + Web + AI mode. This reads the slides section instead.
+    """
+
+    part = slides_part(answer)
+
+    if part is None:
+        return False
+
+    stripped = part.strip()
+
+    if not stripped or len(stripped) > SLIDES_MISSING_MAX_CHARS:
+        return False
+
+    low = stripped.lower().replace("’", "'")
+
+    return any(marker in low for marker in SLIDES_MISSING_MARKERS)
 
 
 def fix_math(md):
@@ -401,11 +544,7 @@ def fix_math(md):
         flags=re.S,
     )
     # ( ... \cmd ... ) with a LaTeX command but no $ delimiters -> $...$
-    md = re.sub(
-        r"\(([^()\n]*\\[a-zA-Z]+[^()\n]*)\)",
-        lambda m: "$(" + m.group(1).strip() + ")$",
-        md,
-    )
+    md = _wrap_bare_latex_parens(md)
     # Duplicated math letter from model or web text: "$d$d-dimensional" or
     # "d $d$-dimensional" both render as "d d-dimensional". Collapse them to
     # one math letter. The trailing hyphen requirement keeps real math like
@@ -413,4 +552,3 @@ def fix_math(md):
     md = re.sub(r"\$([A-Za-z])\$\s?\1(?=-)", r"$\1$", md)
     md = re.sub(r"\b([A-Za-z])\s?\$\1\$(?=-)", r"$\1$", md)
     return md
-

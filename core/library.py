@@ -141,11 +141,29 @@ def _save_state(d, meta, chunks, emb):
     _write_json(d / "meta.json", meta)
 
 
-def _fix_spaced_letters(text):
+# A run of single letters separated by spaces: "Q U A N T I Z E D".
+_SPACED_LETTERS_RE = re.compile(r"\b([A-Za-z](?: [A-Za-z]){2,})\b")
 
-    # "Q U A N T I Z E D" -> "QUANTIZED" (pypdf sometimes splits words)
-    pattern = r"\b(?:[A-Za-z0-9&\-] ){2,}[A-Za-z0-9&\-]\b"
-    text = re.sub(pattern, lambda m: m.group(0).replace(" ", ""), text)
+
+def _fix_spaced_letters(text):
+    """Join words that the PDF split into single letters.
+
+    "Q U A N T I Z E D" -> "QUANTIZED". Only real spaced-out letters are
+    joined: digits and words are left alone, so a numbered list like
+    "1 2 3" or a formula like "a b c" keeps its spaces.
+    """
+
+    def join(match):
+        word = match.group(1).replace(" ", "")
+
+        # Headings arrive fully upper case; a lower-case run has to be long
+        # enough that it cannot be an enumeration.
+        if word.isupper() or len(word) >= 6:
+            return word
+
+        return match.group(0)
+
+    text = _SPACED_LETTERS_RE.sub(join, text)
     text = re.sub(r"[ \t]+", " ", text)
     return text.strip()
 
@@ -156,8 +174,40 @@ def _lecture_name(filename):
     return name or stem
 
 
-def _drop_source(chunks, emb, source):
-    keep = [i for i, c in enumerate(chunks) if c["source"] != source]
+# A recording writes three kinds of chunk under one file name: the
+# transcript, the written script and the study notes. Their ids carry the
+# kind: {stem}_t{n}, {stem}_script{n}, {stem}_notes{n}.
+_KIND_BY_TAG = {"t": "transcript", "script": "script", "notes": "notes"}
+
+
+def _chunk_kind(chunk):
+    """transcript / script / notes / other, read from the chunk id."""
+
+    match = re.search(r"_([A-Za-z]+)\d*$", str(chunk.get("id") or ""))
+
+    if not match:
+        return "other"
+
+    tag = match.group(1).lower()
+
+    return _KIND_BY_TAG.get(tag, tag)
+
+
+def _drop_source(chunks, emb, source, kinds=None):
+    """Drop the chunks of one file, or only those of the given kinds.
+
+    Re-uploading a PDF replaces everything it contributed. A recording
+    arrives in steps (transcript, then script, then notes), so its later
+    steps pass the kinds they carry and the earlier ones survive.
+    """
+
+    if kinds is None:
+        keep = [i for i, c in enumerate(chunks) if c["source"] != source]
+    else:
+        keep = [
+            i for i, c in enumerate(chunks)
+            if not (c["source"] == source and _chunk_kind(c) in kinds)
+        ]
 
     chunks = [chunks[i] for i in keep]
 
@@ -228,6 +278,22 @@ def usage_bytes():
             continue
 
     return total
+
+
+def find_subject(slug):
+    """The subject dict for this slug, or None when it is gone.
+
+    The active subject can disappear under the app (deleted in another tab,
+    a folder reset on free hosting), and callers that assumed it was there
+    crashed with StopIteration.
+    """
+
+    for subject in list_subjects():
+
+        if subject["slug"] == slug:
+            return subject
+
+    return None
 
 
 def list_subjects():
@@ -536,8 +602,13 @@ def add_recording(slug, filename, lecture, new_chunks, encode_fn, progress=None)
 
     meta, chunks, emb = _load_state(d)
 
+    # Replace only the kinds this call brings: the transcript, the script and
+    # the notes of one recording share the file name, and replacing the whole
+    # file name would delete the transcript when the script is added.
+    kinds = {_chunk_kind(chunk) for chunk in new_chunks}
+
     if filename in meta["files"]:
-        chunks, emb = _drop_source(chunks, emb, filename)
+        chunks, emb = _drop_source(chunks, emb, filename, kinds=kinds)
 
     seen = {c["text"] for c in chunks}
     kept = []
@@ -581,7 +652,7 @@ def add_recording(slug, filename, lecture, new_chunks, encode_fn, progress=None)
     meta["files"][filename] = {
         "lecture": lecture,
         "pages": 0,
-        "kept": len(kept),
+        "kept": sum(1 for c in chunks if c["source"] == filename),
         "added": time.strftime("%Y-%m-%d %H:%M"),
         "kind": "recording",
     }

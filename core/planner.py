@@ -10,6 +10,7 @@ This module does not import Streamlit, so it can be tested on its own.
 """
 
 import datetime as dt
+import hashlib
 
 
 def build_plan(lectures, exam_date, today=None, max_per_day=2):
@@ -71,6 +72,25 @@ def build_plan(lectures, exam_date, today=None, max_per_day=2):
             queue = []
 
     return {"exam_date": exam_date.isoformat(), "days": days}
+
+
+def plan_fingerprint(plan):
+    """A short id for this exact plan.
+
+    The task checkboxes are widgets, and a widget keeps its value while its
+    key stays the same. Rebuilding a plan over the same day numbers reused
+    the old keys, so the new plan opened with the previous plan's ticks.
+    Keying the boxes by this fingerprint gives a rebuilt plan fresh boxes.
+    """
+
+    parts = [str(plan.get("exam_date") or "")]
+
+    for day in plan.get("days", []):
+        parts.append(str(day.get("date")))
+        for item in day.get("items", []):
+            parts.append(str(item.get("text")))
+
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:10]
 
 
 def plan_progress(plan):
