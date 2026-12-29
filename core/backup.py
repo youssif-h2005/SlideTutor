@@ -16,8 +16,16 @@ import time
 import zipfile
 from pathlib import Path
 
+from core import context
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-USER_DATA_DIR = BASE_DIR / "user_data"
+USER_DATA_DIR = BASE_DIR / "user_data"   # default, when no visitor is set
+
+
+def user_data_dir():
+    """The workspace of the visitor this thread is serving."""
+
+    return context.get_root() or USER_DATA_DIR
 
 MAX_BACKUP_MB = 200          # refuse to restore absurd uploads
 _SKIP_NAMES = {"__pycache__"}
@@ -30,7 +38,7 @@ class BackupError(Exception):
 def export_zip(root=None):
     """Zip the whole workspace folder and return the bytes."""
 
-    src = Path(root) if root else USER_DATA_DIR
+    src = Path(root) if root else user_data_dir()
 
     buf = io.BytesIO()
 
@@ -97,7 +105,7 @@ def import_zip(data, root=None):
     Returns {"files": n, "subjects": n}.
     """
 
-    dest = Path(root) if root else USER_DATA_DIR
+    dest = Path(root) if root else user_data_dir()
 
     if len(data) > MAX_BACKUP_MB * 1024 * 1024:
         raise BackupError(f"This backup is bigger than {MAX_BACKUP_MB} MB.")
