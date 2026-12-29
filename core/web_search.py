@@ -57,9 +57,50 @@ _STOPWORDS = {
 }
 
 
+# Arabic questions have to survive the relevance filter too: the old
+# pattern kept Latin words only, so an Arabic question produced no content
+# words at all and every result was thrown away.
+_ARABIC_STOPWORDS = {
+    "من", "في", "على", "عن", "إلى", "الى", "هو", "هي", "هل", "ما", "ماذا",
+    "لماذا", "كيف", "ايه", "إيه", "ده", "دي", "مع", "أن", "ان", "أو", "او",
+    "ثم", "كل", "بس", "يعني", "امتى", "فين", "امتي", "دا", "كدا", "كده",
+    "عشان", "اشرح", "ليا", "لي", "وضح", "ليه", "ازاي", "إزاي", "علي",
+}
+
+_ARABIC_MARKS = re.compile(
+    r"[\u0617-\u061A\u064B-\u0652\u0670\u06D6-\u06ED\u0640]"
+)
+
+_ARABIC_FOLD = str.maketrans({
+    "أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي",
+})
+
+
+def _fold_arabic(text: str) -> str:
+    """Drop the marks and unify the letter shapes Arabic search differs on."""
+
+    return _ARABIC_MARKS.sub("", text).translate(_ARABIC_FOLD)
+
+
 def _content_words(query: str) -> list:
-    words = re.findall(r"[a-zA-Z]{3,}", query.lower())
-    return [w for w in words if w not in _STOPWORDS]
+    words = re.findall(
+        r"[a-zA-Z]{3,}|[\u0600-\u06FF]{2,}", (query or "").lower()
+    )
+
+    out = []
+
+    for word in words:
+
+        if re.search(r"[\u0600-\u06FF]", word):
+            word = _fold_arabic(word)
+            if word in _ARABIC_STOPWORDS:
+                continue
+        elif word in _STOPWORDS:
+            continue
+
+        out.append(word)
+
+    return out
 
 
 def _relevant(item: dict, content_words: list) -> bool:
@@ -68,9 +109,15 @@ def _relevant(item: dict, content_words: list) -> bool:
     Drops the classic junk (lyrics, videos, unrelated school pages) that
     a follow-up like "explain more" would otherwise drag into the answer.
     """
+    # Nothing to filter on: a follow-up like "explain more" has no content
+    # words of its own, so the search's own ranking is all there is.
     if not content_words:
-        return False
-    haystack = (item.get("title", "") + " " + item.get("content", "")).lower()
+        return True
+
+    haystack = _fold_arabic(
+        (item.get("title", "") + " " + item.get("content", "")).lower()
+    )
+
     hits = sum(1 for w in content_words if w in haystack)
     return hits >= 1 and hits >= 0.34 * len(content_words)
 
