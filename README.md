@@ -5,11 +5,16 @@ answer grounded in the slides with the page it came from, then test yourself wit
 a timed exam, flashcards with spaced repetition, summaries, a reference of key terms and a
 study plan built from your own results. It answers in English or Arabic.
 
-**Live demo:** https://hcia-ai-study-assistant-bnjr4krss9dayf2jktd973.streamlit.app/
+**Live demo:** https://slidetutor-yk.streamlit.app/
 
 ![Home screen of SlideTutor](assets/screenshot_home.png)
 
-SlideTutor is an independent final-year project by **[Youssif Elkomy](https://github.com/youssif-h2005)**.
+SlideTutor started as a three-person graduation project, built with **Kareem Mostafa** and
+**Basmala Mohamed**. This repository is Youssif Elkomy's own continued version of it: the RAG
+work, the tutor, recordings, scanning and the deployment were built on top of that shared
+starting point.
+
+SlideTutor is an independent project by **[Youssif Elkomy](https://github.com/youssif-h2005)**.
 It is a personal project: it is not affiliated with, endorsed by, or sponsored by Huawei, NTI,
 or any course it has been used with. The only course material in this repository is the sample
 lecture in `data/`, which was written for the project and is released under CC BY 4.0.
@@ -28,7 +33,7 @@ lecture in `data/`, which was written for the project and is released under CC B
 | **Reference** | The key terms of each lecture with one-line definitions and page numbers, filterable. |
 | **Roadmap** | An ordered study plan built from your lectures and your quiz results. |
 | **Planner** | Pick the exam date and the lectures are spread over the days left, with tasks to tick off. |
-| **My Library** | Several subjects, PDF uploads, rename, delete, per-subject settings. |
+| **My Library** | Your own private library: several subjects, PDF uploads, rename, delete, per-subject settings. |
 | **Review** | Due flashcards and the questions you got wrong. |
 | **Settings** | Provider and model, answer language (English or Arabic), style, quiz and flashcard defaults, backup and restore. |
 
@@ -39,6 +44,16 @@ colour picker, and a concept map of everything you asked in a session.
 
 The app starts with one **sample lecture** so every page can be tried immediately. It was
 written for this project and is released under CC BY 4.0 (see [Licence](#licence)).
+
+Every visitor gets a **private library of their own**. The app gives each browser a random
+visitor id, kept in the page URL (`?v=...`), and everything that visitor does is stored under
+`user_data/visitors/<visitor id>/`: their subjects and PDFs, the search index, their quiz
+answers and progress, their saved chats. Two people who open the same link never see or
+change each other's work, and the sample lecture is copied into each new library, where the
+visitor can delete it without affecting anyone else.
+
+A library has a budget (50 MB and 12 subjects per visitor) and old visitor folders are
+dropped once the disk budget is reached, so one visitor cannot fill the free host.
 
 For a real course, add your own PDFs in two ways:
 
