@@ -11,8 +11,10 @@ import time
 import uuid
 from pathlib import Path
 
+from core import context
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "user_data" / "study.db"
+DB_PATH = BASE_DIR / "user_data" / "study.db"     # default, when no visitor is set
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS quiz_attempts (
@@ -70,9 +72,16 @@ CREATE INDEX IF NOT EXISTS ix_cards_due ON cards(subject, due);
 """
 
 
+def db_path():
+    """The database of the visitor this thread is serving."""
+
+    return context.path("study.db") or DB_PATH
+
+
 def _connect():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=10)
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
     return conn
