@@ -24,14 +24,17 @@ from pathlib import Path
 
 import numpy as np
 from pypdf import PdfReader
+from core import context
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "user_data" / "subjects"
+DATA_DIR = BASE_DIR / "user_data" / "subjects"   # default, when no visitor is set
 
 MIN_CHARS = 30            # pages with less text are skipped (empty / title only)
 
 MAX_UPLOAD_MB = 50
+MAX_LIBRARY_MB = 50        # everything one library (all its subjects) may take
+MAX_SUBJECTS = 12          # subjects one library may hold
 MAX_PAGES_PER_FILE = 600
 MAX_SUBJECT_NAME = 60
 EMBED_BATCH = 32
@@ -41,6 +44,16 @@ _RESERVED = {"con", "prn", "aux", "nul", "com1", "lpt1"}
 
 class LibraryError(Exception):
     """A problem the student can understand (shown as-is in the app)."""
+
+
+def data_dir():
+    """The library folder of the visitor this thread is serving.
+
+    Every visitor has a workspace of their own (see core/tenant.py); with no
+    visitor set, this is the old shared ``user_data/subjects`` folder.
+    """
+
+    return context.path("subjects") or DATA_DIR
 
 
 # ---------------------------------------------------------------------
@@ -66,7 +79,7 @@ def _subject_dir(slug):
 
         raise LibraryError("Invalid subject.")
 
-    d = DATA_DIR / slug
+    d = data_dir() / slug
 
     if not d.is_dir():
         raise LibraryError("This subject does not exist.")
@@ -170,8 +183,14 @@ def create_subject(name):
             f"The subject name is too long (max {MAX_SUBJECT_NAME} characters)."
         )
 
+    if len(list_subjects()) >= MAX_SUBJECTS:
+        raise LibraryError(
+            f"Your library already has {MAX_SUBJECTS} subjects. "
+            "Delete one to make room for another."
+        )
+
     slug = _slugify(name)
-    d = DATA_DIR / slug
+    d = data_dir() / slug
 
     if d.exists():
         raise LibraryError("A subject with this name already exists.")
@@ -191,16 +210,36 @@ def create_subject(name):
     return slug
 
 
+def usage_bytes():
+    """Bytes the whole library takes on disk: PDFs plus search index."""
+
+    if not data_dir().exists():
+
+        return 0
+
+    total = 0
+
+    for path in data_dir().rglob("*"):
+
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            continue
+
+    return total
+
+
 def list_subjects():
     """[{slug, name, n_files, n_chunks}], sorted by name."""
 
-    if not DATA_DIR.exists():
+    if not data_dir().exists():
 
         return []
 
     subjects = []
 
-    for d in sorted(DATA_DIR.iterdir()):
+    for d in sorted(data_dir().iterdir()):
 
         if not (d / "meta.json").exists():
             continue
@@ -239,7 +278,7 @@ def rename_subject(slug, new_name):
         )
 
     other = _slugify(new_name)
-    if other != slug and (DATA_DIR / other).exists():
+    if other != slug and (data_dir() / other).exists():
         raise LibraryError("A subject with this name already exists.")
 
     d = _subject_dir(slug)
@@ -328,7 +367,27 @@ def add_pdf(slug, filename, data, encode_fn, progress=None):
     meta, chunks, emb = _load_state(d)
 
     # Uploading the same file name again replaces the old version.
-    if filename in meta["files"]:
+    replacing = filename in meta["files"]
+
+    # A library has a size budget, so one visitor cannot fill the shared disk.
+    old_bytes = 0
+    if replacing:
+        old_path = d / "files" / filename
+        try:
+            old_bytes = old_path.stat().st_size
+        except OSError:
+            old_bytes = 0
+
+    extra = len(data) - old_bytes
+    if extra > 0:
+        used = usage_bytes()
+        if used + extra > MAX_LIBRARY_MB * 1024 * 1024:
+            raise LibraryError(
+                f"Your library is full: {used / (1024 * 1024):.1f} MB of "
+                f"{MAX_LIBRARY_MB} MB used. Remove a subject or a file to make room."
+            )
+
+    if replacing:
         chunks, emb = _drop_source(chunks, emb, filename)
 
     pages_text = extract_pages(data)
