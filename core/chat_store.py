@@ -10,11 +10,19 @@ import time
 import uuid
 from pathlib import Path
 
+from core import context
+
 CONV_DIR = Path(__file__).resolve().parent.parent / "user_data" / "conversations"
 
 
+def conv_dir():
+    """Saved chats of the visitor this thread is serving."""
+
+    return context.path("conversations") or CONV_DIR
+
+
 def _dir(slug):
-    d = CONV_DIR / (slug or "_general")
+    d = conv_dir() / (slug or "_general")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
