@@ -30,6 +30,7 @@ jobs:
           python tests/test_seed_backup.py
           python tests/test_retrieval.py
           python tests/test_new_features.py
+          python tests/test_tenant.py
 
       # Keyword-only retrieval, seconds to run and no model download. It fails
       # the build if retrieval drops below the floor measured on this set.
