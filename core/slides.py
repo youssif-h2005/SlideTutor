@@ -10,10 +10,16 @@ This module does not import Streamlit, so it can be tested on its own.
 import hashlib
 from pathlib import Path
 
-from core import library
+from core import context, library
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-PREVIEW_DIR = BASE_DIR / "user_data" / "previews"
+PREVIEW_DIR = BASE_DIR / "user_data" / "previews"   # default, when no visitor is set
+
+
+def previews_dir():
+    """Rendered slides of the visitor this thread is serving."""
+
+    return context.path("previews") or PREVIEW_DIR
 
 ZOOM = 1.6            # ~115 dpi: readable but small
 MAX_PAGES = 2000      # safety
@@ -58,7 +64,7 @@ def render_slide(slug, source, page, preview_dir=None):
     if page < 1 or page > MAX_PAGES:
         raise SlideError("This slide's page is out of range.")
 
-    pdf = library.DATA_DIR / slug / "files" / source
+    pdf = library.data_dir() / slug / "files" / source
 
     if not pdf.exists():
         raise SlideError(
@@ -66,7 +72,7 @@ def render_slide(slug, source, page, preview_dir=None):
             "Re-upload it (or restore a backup) to see slide previews."
         )
 
-    cache_dir = Path(preview_dir) if preview_dir else PREVIEW_DIR
+    cache_dir = Path(preview_dir) if preview_dir else previews_dir()
     key = hashlib.sha1(
         f"{slug}|{source}|{page}|{ZOOM}".encode("utf-8")
     ).hexdigest()[:16]
