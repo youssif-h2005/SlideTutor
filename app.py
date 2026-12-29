@@ -50,6 +50,7 @@ from core import scan
 from core import sources
 from core import tutor
 from core import progress as study_progress
+from core import tenant
 import streamlit.components.v1 as components
 
 
@@ -91,6 +92,25 @@ st.set_page_config(
 )
 
 load_dotenv(BASE_DIR / ".env", override=True)
+
+
+# =====================================================================
+# 0) A private workspace for this visitor
+# =====================================================================
+# The id lives in the page URL (?v=...), so it survives a reload and a
+# rerun, and two people never share a library. It is random, so nobody can
+# guess someone else's. On the free host the disk is wiped on restart: the
+# folder is then recreated empty and clean, which is why nothing here may
+# assume yesterday's files still exist.
+
+if "visitor_id" not in st.session_state:
+    _visitor_id = st.query_params.get("v", "")
+    if not tenant.is_valid_id(_visitor_id):
+        _visitor_id = tenant.new_id()
+        st.query_params["v"] = _visitor_id
+    st.session_state.visitor_id = _visitor_id
+
+WORKSPACE = tenant.activate(st.session_state.visitor_id)
 
 
 # =====================================================================
@@ -2604,7 +2624,7 @@ def _tutor_note(lecture, page, question, landed):
     if not slug:
         return
 
-    data = study_progress.load(library.DATA_DIR, slug)
+    data = study_progress.load(library.data_dir(), slug)
 
     if landed:
         study_progress.mark_done(data, lecture, page)
@@ -2617,7 +2637,7 @@ def _tutor_note(lecture, page, question, landed):
             time.strftime("%Y-%m-%d %H:%M"),
         )
 
-    study_progress.save(library.DATA_DIR, slug, data)
+    study_progress.save(library.data_dir(), slug, data)
 
 
 def render_tutor_page(res, explain_llm):
@@ -2665,7 +2685,7 @@ def render_tutor_page(res, explain_llm):
         return
 
     slug = st.session_state.get("active_subject")
-    saved = study_progress.load(library.DATA_DIR, slug)
+    saved = study_progress.load(library.data_dir(), slug)
 
     lecture_names = []
 
@@ -2911,7 +2931,7 @@ def render_tutor_page(res, explain_llm):
 # =====================================================================
 
 def _recording_dir(slug):
-    folder = library.DATA_DIR / slug / "recordings"
+    folder = library.data_dir() / slug / "recordings"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -3581,7 +3601,7 @@ def render_health_page(res, explain_llm):
     try:
         slug = st.session_state.get("active_subject")
         if slug:
-            study_progress.save(library.DATA_DIR, slug, study_progress.load(library.DATA_DIR, slug))
+            study_progress.save(library.data_dir(), slug, study_progress.load(library.data_dir(), slug))
             _health_row(rows, "الكتابة على القرص", True, "شغالة")
         else:
             _health_row(rows, "الكتابة على القرص", True, "مفيش مادة مختارة، اتخطى")
@@ -4368,7 +4388,7 @@ def encode_for_library(texts):
 
 
 def make_subject_res(base, slug):
-    stamp = (library.DATA_DIR / slug / "chunks.json").stat().st_mtime
+    stamp = (library.data_dir() / slug / "chunks.json").stat().st_mtime
     cache = st.session_state.get("_subject_cache")
 
     if cache and cache[0] == (slug, stamp):
@@ -4410,12 +4430,15 @@ if not st.session_state.get("_seed_synced"):
     st.session_state._seed_synced = True
     try:
         if seed.scan():
-            with st.spinner("Indexing class materials from the repo (first run only)..."):
+            # A new visitor starts with the sample lecture, already indexed.
+            tenant.install_sample(WORKSPACE)
+            with st.spinner("Indexing the sample lecture for your library (first visit only)..."):
                 _seed_reports = seed.sync(
                     lambda texts: res["dense_model"].encode(
                         texts, normalize_embeddings=True, batch_size=32
                     )
                 )
+            tenant.save_sample(WORKSPACE)
         else:
             _seed_reports = []
     except Exception:
@@ -4444,7 +4467,7 @@ if _options:
         label_visibility="collapsed",
     )
 else:
-    st.sidebar.caption("No subjects yet. Open My Library to create one.")
+    st.sidebar.caption("Your library is empty. Open My Library to upload your own slides.")
 
 if st.session_state.get("_last_subject") != st.session_state.active_subject:
     for _k, _v in SUBJECT_RESET_KEYS.items():
@@ -4828,23 +4851,37 @@ def render_library_page():
 
     st.title("My Library")
     st.caption(
-        "Create a subject, upload your PDFs, then study from them: "
-        "explanations, quizzes and flashcards all use the subject "
-        "you pick in the sidebar."
+        "This is your own space. The subjects you create and the PDFs you "
+        "upload live here, and nobody else who opens this link can see or "
+        "change them. Put in whatever material you want to study."
+    )
+
+    st.caption(
+        f"Space used: {library.usage_bytes() / (1024 * 1024):.1f} MB of "
+        f"{library.MAX_LIBRARY_MB} MB, in {len(library.list_subjects())} of "
+        f"{library.MAX_SUBJECTS} subjects."
     )
 
     st.caption(
         "Note: on free hosting (Streamlit Cloud) uploads reset when the app "
-        "sleeps or restarts. Two ways to never lose them: put the PDFs in "
-        "the repo's data/ folder (they are indexed again automatically on "
-        "startup), or download a backup from Settings and restore it."
+        "sleeps or restarts. Download a backup from Settings if you want to "
+        "bring your library back later."
     )
 
     if seed.scan():
         st.caption(
-            "Class materials found in the repo's data/ folder: "
+            "Your library starts with the sample lecture from the repo's data/ "
+            "folder: "
             + ", ".join(sorted(seed.scan()))
-            + ". They are indexed automatically on startup."
+            + ". It is yours to keep or delete: removing it never touches "
+            "anyone else's library."
+        )
+
+    for _damaged in tenant.quarantined(WORKSPACE):
+        st.warning(
+            f"A subject that was only half-saved after a restart ({_damaged}) "
+            "was set aside so it could not break your library. Upload its "
+            "files again if you still need it."
         )
 
     for kind, text in st.session_state.pop("seed_msgs", []):
@@ -4871,7 +4908,12 @@ def render_library_page():
     slug = st.session_state.active_subject
 
     if slug == BUILTIN_SUBJECT:
-        st.info("Create your first subject above, then upload your PDFs.")
+        render_empty_state(
+            "upload_file",
+            "Your library is empty",
+            "Create a subject above, then upload your own slides as PDF. "
+            "Everything you add stays in your own space.",
+        )
         return
 
     info = next(s for s in library.list_subjects() if s["slug"] == slug)
@@ -4946,6 +4988,20 @@ def render_library_page():
             store.reset_subject(slug)
             st.session_state.pending_subject = BUILTIN_SUBJECT
             st.session_state.lib_msgs = [("success", "Subject deleted.")]
+            st.rerun()
+
+    with st.expander("Clear my whole space"):
+        st.warning(
+            "This deletes every subject you uploaded, your progress and your "
+            "saved chats. Nobody else's library is touched. It cannot be undone."
+        )
+        _sure_clear = st.checkbox("Yes, clear my space", key="lib_clear_space")
+        if st.button("Clear my space", disabled=not _sure_clear):
+            tenant.reset(WORKSPACE)
+            st.session_state.pending_subject = BUILTIN_SUBJECT
+            st.session_state._last_subject = None
+            st.session_state._seed_synced = False
+            st.session_state.lib_msgs = [("success", "Your space is empty again.")]
             st.rerun()
 
 
