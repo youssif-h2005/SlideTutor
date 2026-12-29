@@ -1,0 +1,14 @@
+[
+  {"question": "How does k-NN decide the label of a new query point?", "lecture": "Pattern Recognition Sample", "page": 6},
+  {"question": "What is the difference between supervised and unsupervised learning?", "lecture": "Pattern Recognition Sample", "page": 3},
+  {"question": "How do I compute precision and recall from a confusion matrix?", "lecture": "Pattern Recognition Sample", "page": 10},
+  {"question": "What is a feature vector and what does its dimensionality mean?", "lecture": "Pattern Recognition Sample", "page": 4},
+  {"question": "Why does a very jagged decision boundary mean overfitting?", "lecture": "Pattern Recognition Sample", "page": 8},
+  {"question": "What are the training, validation and test sets used for?", "lecture": "Pattern Recognition Sample", "page": 11},
+  {"question": "What is the difference between Euclidean distance and Manhattan distance?", "lecture": "Pattern Recognition Sample", "page": 5},
+  {"question": "In the worked k-NN example with k = 3, which class does the query point get?", "lecture": "Pattern Recognition Sample", "page": 7},
+  {"question": "What are the four cells of a confusion matrix for two classes?", "lecture": "Pattern Recognition Sample", "page": 9},
+  {"question": "What does cosine similarity measure compared with distance?", "lecture": "Pattern Recognition Sample", "page": 5},
+  {"question": "What is pattern recognition and where is it used?", "lecture": "Pattern Recognition Sample", "page": 2},
+  {"question": "What is cross-validation for when the data is scarce?", "lecture": "Pattern Recognition Sample", "page": 11}
+]
